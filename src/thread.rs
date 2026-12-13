@@ -396,7 +396,13 @@ pub fn compose_brief(input: &BriefInput) -> String {
 
     brief.push_str("\n# Progress\n\n");
     if input.report_prefix.is_empty() {
-        brief.push_str("Report progress with `herdr-projects report --percent N --activity '...'` if that command exists on this machine (use `--activity 'Waiting for you'` before asking the user something, and `--percent 100` when done); otherwise skip it.\n");
+        // A remote thread: the worker has `herdr-projects` on PATH (its
+        // profiles resolve through it) and its default root, where home's
+        // Dash reads the record over ssh. The exact command, not "if it
+        // exists": a model told it may skip it does (swarm M1).
+        brief.push_str("`herdr-projects` is installed on this machine; your reports there are what the user sees as your progress.\n\n");
+        brief.push_str(&crate::progress::guidance("herdr-projects", None));
+        brief.push('\n');
     } else {
         brief.push_str(&crate::progress::guidance(input.report_prefix, None));
         brief.push('\n');
@@ -1203,6 +1209,12 @@ mod tests {
         assert!(!fresh.contains("previous attempt"));
         assert!(fresh.contains("- Goal: (none set)\n- Repos: (none)\n"));
         assert!(fresh.contains("on the home machine; not copied"));
+        // A remote thread gets the exact report command its worker has (the
+        // shim on PATH, its default root), not "if that command exists":
+        // Qwen skipped it (swarm M1), so Dash saw no percent.
+        assert!(fresh.contains("`herdr-projects report --percent 25 --activity 'Reading code'`"), "{fresh}");
+        assert!(fresh.contains("installed on this machine"), "{fresh}");
+        assert!(!fresh.contains("if that command exists"), "{fresh}");
     }
 
     #[test]
