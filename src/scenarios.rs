@@ -3238,3 +3238,57 @@ fn provider_switch_checks_the_old_opencode_profile_before_replacing_it() {
     assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
     assert_eq!(world.runner.count("agent start"), 1);
 }
+
+// The same guard must cover a Claude-to-Claude profile change: only the
+// recorded profile may be replaced, and the pane keeps its Claude agent.
+#[test]
+fn provider_switch_checks_the_old_claude_profile_before_replacing_it() {
+    let world = World::new();
+    let ctx = world.ctx();
+    let project = world.project("demo", "a.sock");
+    std::fs::create_dir_all(&ctx.config_dir).unwrap();
+    std::fs::write(ctx.config_dir.join("config.toml"), concat!(
+        "[profiles.claude]\nagent = 'claude'\nmodel = 'claude-opus-5-5'\n",
+        "[profiles.7api-claude]\nagent = 'claude'\nmodel = 'claude-opus-5-5'\n",
+        "args = ['--settings', '/fixture/claude-7api.json']\n",
+    )).unwrap();
+    let t = world.thread(&project, world.home.path(), |t| {
+        t.profile = "claude".into();
+        t.agent = "claude".into();
+    });
+    let cwd = &t.cwd;
+    *world.panes.borrow_mut() = format!("[{}]", pane_json("w2", "w2:t1", "w2:p1", cwd));
+    let new = agent_json("w2", "w2:t1", "w2:p1", cwd, &t.agent_name, "idle");
+    *world.agents.borrow_mut() = format!("[{new}]");
+    *world.screen.borrow_mut() = include_str!("../tests/fixtures/prompt_box/claude-empty.ansi").into();
+    let mut opts = crate::provider_switch::SwitchArgs {
+        profile: "7api-claude".into(), pane: "w2:p1".into(), source: "claude".into(),
+        destination: "claude".into(), session_id: String::new(), terminal: String::new(),
+        idle_only: true, from_profile: "stale".into(), handoff: "Continues the claude profile switch".into(),
+    };
+    assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
+    assert_eq!(world.runner.count("agent send-keys"), 0);
+    opts.from_profile = "claude".into();
+    let agents = world.agents.clone();
+    world.runner.on("agent send-keys w2:p1 esc", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent prompt w2:p1 /exit"),
+        move |_| {
+            *agents.borrow_mut() = "[]".into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    world.runner.on("pane process-info", ok(r#"{"result":{"process_info":{"shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42}]}}}"#));
+    world.runner.on("agent prompt w2:p1", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent start") && cmd.display().contains("claude-7api.json"),
+        move |_| Ok(ok(&format!(r#"{{"result":{{"agent":{new}}}}}"#))),
+    );
+    crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!((after.profile.as_str(), after.agent.as_str()), ("7api-claude", "claude"));
+    assert_eq!((after.pane_id, after.cwd), (t.pane_id, t.cwd));
+    assert_eq!(world.runner.count("agent prompt w2:p1 Continues the claude profile switch"), 1);
+    assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
+    assert_eq!(world.runner.count("agent start"), 1);
+}
