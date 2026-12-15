@@ -3041,7 +3041,7 @@ fn coordinator_prompt_reaches_its_own_project_s_coordinator_not_one_whose_shell_
 
 #[test]
 fn credential_placement_runs_through_thread_start() {
-    for case in ["worker", "offline", "full", "profile", "excluded", "trading", "keywords", "publish", "default", "required", "explicit", "inherited", "home", "frozen"] {
+    for case in ["worker", "offline", "full", "profile", "excluded", "trading", "keywords", "publish", "default", "required", "explicit", "machine-id", "inherited", "home", "frozen"] {
         let w = World::with_worker_offline(case == "offline");
         let p = w.project("demo", "a.sock");
         let repo = w.home.path().join("example");
@@ -3056,7 +3056,7 @@ fn credential_placement_runs_through_thread_start() {
         let trading = if case == "trading" { "[projects.demo]\ntrading_keys = true\n" } else { "" };
         let fleet = format!("{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\ndemo = '/worker/example'\n{trading}");
         std::fs::write(ctx.config_dir.join("fleet.toml"), fleet).unwrap();
-        if matches!(case, "full" | "explicit") {
+        if matches!(case, "full" | "explicit" | "machine-id") {
             let other = w.project("other", "a.sock");
             w.thread(&other, &wt, |t| t.machine = "w1".into());
         }
@@ -3064,7 +3064,7 @@ fn credential_placement_runs_through_thread_start() {
             p.set_status(project::Status::Paused).unwrap();
         }
 
-        w.runner.on("machine list --json", ok(r#"[{"label":"w1","target":"test-worker"}]"#));
+        w.runner.on("machine list --json", ok(r#"[{"id":"test-uuid","label":"w1","target":"test-worker"}]"#));
         w.runner.on("profile resolve", if case == "profile" { fail(1, "no such profile") } else { ok(r#"{"name":"qwen-local","agent":"opencode"}"#) });
         w.runner.on("command -v opencode", ok(""));
         w.runner.on("symbolic-ref", ok("refs/remotes/origin/main\n"));
@@ -3085,18 +3085,18 @@ fn credential_placement_runs_through_thread_start() {
             "required" => crate::thread::Credentials::Required,
             _ => crate::thread::Credentials::None,
         };
-        let worker = matches!(case, "worker" | "explicit");
+        let worker = matches!(case, "worker" | "explicit" | "machine-id");
         let result = threads::start(&ctx, "demo", StartArgs {
             title: "Check tests".into(),
-            repo: Some(if matches!(case, "explicit" | "inherited") { "/worker/example".into() } else { repo.to_string_lossy().into_owned() }),
-            machine: match case { "explicit" | "inherited" => Some("w1".into()), "home" => Some("home".into()), _ => None },
-            explicit_machine: matches!(case, "explicit" | "home"),
+            repo: Some(if matches!(case, "explicit" | "machine-id" | "inherited") { "/worker/example".into() } else { repo.to_string_lossy().into_owned() }),
+            machine: match case { "explicit" | "inherited" => Some("w1".into()), "machine-id" => Some("test-uuid".into()), "home" => Some("home".into()), _ => None },
+            explicit_machine: matches!(case, "explicit" | "machine-id" | "home"),
             credentials,
             fleet_config: None,
             profile: None,
             kind: None,
             base: None,
-            task: if matches!(case, "keywords" | "explicit" | "inherited") { "Document mainnet terminology".into() } else { "Run tests".into() },
+            task: if matches!(case, "keywords" | "explicit" | "machine-id" | "inherited") { "Document mainnet terminology".into() } else { "Run tests".into() },
         });
         if case == "frozen" {
             assert!(result.unwrap_err().to_string().contains("paused"));
@@ -3124,7 +3124,7 @@ fn credential_placement_runs_through_thread_start() {
             assert_eq!(record.base, "1111111111111111111111111111111111111111");
             let calls = w.runner.calls.borrow();
             let brief = calls.iter().find(|call| call.display().contains("cat >")).unwrap().stdin.as_deref().unwrap();
-            assert!(brief.contains(if case == "explicit" { "Document mainnet terminology" } else { "Run tests" }));
+            assert!(brief.contains(if matches!(case, "explicit" | "machine-id") { "Document mainnet terminology" } else { "Run tests" }));
             assert!(!brief.contains("Home-only fixture instructions."));
         }
     }

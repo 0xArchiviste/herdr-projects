@@ -58,6 +58,14 @@ pub fn saved_machines(runner: &dyn Runner, herdr_bin: &str) -> Vec<(String, Stri
     saved(runner, herdr_bin).into_iter().map(|m| (if m.label.is_empty() { m.id } else { m.label }, m.target)).collect()
 }
 
+/// Resolve IDs of saved Herdr machines as well as their labels. Both
+/// spellings must go through the same placement checks.
+pub fn saved_label(runner: &dyn Runner, herdr_bin: &str, machine: &str) -> Option<String> {
+    saved(runner, herdr_bin).into_iter()
+        .find(|entry| entry.id == machine && !entry.label.is_empty())
+        .map(|entry| entry.label)
+}
+
 /// The SSH target of a saved machine: from `herdr machine list --json`, else
 /// `[machines.<label>] ssh` in `config.toml`.
 pub fn ssh_target(runner: &dyn Runner, herdr_bin: &str, config_dir: &Path, machine: &str) -> Result<String> {

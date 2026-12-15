@@ -157,6 +157,10 @@ pub fn start(ctx: &Ctx, slug: &str, args: StartArgs) -> Result<Thread> {
 
     let listed = args.repo.as_ref().and_then(|repo| settings.repos.iter().find(|r| &r.path == repo));
     let requested_machine = args.machine.as_deref().or_else(|| listed.and_then(|r| r.machine.as_deref()));
+    let machine_label = requested_machine
+        .filter(|machine| !matches!(*machine, "home" | swarm::WORKER))
+        .and_then(|machine| remote::saved_label(ctx.runner, &ctx.env.herdr_bin(), machine));
+    let requested_machine = machine_label.as_deref().or(requested_machine);
     let explicit_worker = requested_machine == Some(swarm::WORKER) && args.explicit_machine;
     let try_worker = explicit_worker || (args.credentials == Credentials::None && matches!(requested_machine, None | Some(swarm::WORKER)));
     let mut placement_reason = String::new();
