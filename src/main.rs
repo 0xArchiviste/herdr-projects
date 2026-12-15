@@ -19,6 +19,7 @@ mod popup;
 mod pr;
 mod profiles;
 mod progress;
+mod provider_switch;
 mod prompt_box;
 mod project;
 mod remote;
