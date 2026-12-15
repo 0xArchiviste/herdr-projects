@@ -27,6 +27,9 @@ pub struct Target {
     /// Queue and bulk requests only switch at an idle composer.
     #[arg(long)]
     pub idle_only: bool,
+    /// Allow an idle OpenCode profile change only from this recorded profile.
+    #[arg(long, requires = "idle_only")]
+    pub from_profile: Option<String>,
 }
 
 pub struct SwitchArgs {
@@ -37,6 +40,7 @@ pub struct SwitchArgs {
     pub session_id: String,
     pub terminal: String,
     pub idle_only: bool,
+    pub from_profile: String,
     pub handoff: String,
 }
 
@@ -50,6 +54,7 @@ impl Target {
             session_id,
             terminal,
             idle_only,
+            from_profile,
         } = self;
         SwitchArgs {
             profile,
@@ -59,6 +64,7 @@ impl Target {
             session_id,
             terminal,
             idle_only,
+            from_profile: from_profile.unwrap_or_default(),
             handoff,
         }
     }
@@ -158,7 +164,14 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
         (profile.name, profile.agent, args, profile.remote_args)
     };
     let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
-    if !supported(&kind) || !supported(&request.source) || kind == request.source {
+    if !request.from_profile.is_empty() {
+        let recorded = record.as_ref().map_or(coordinator.profile.as_str(), |t| t.profile.as_str());
+        if !request.idle_only || request.source != "opencode" || kind != "opencode"
+            || recorded != request.from_profile || profile_name == recorded
+        {
+            bail!("profile_changed: expected a different idle OpenCode profile from the recorded source");
+        }
+    } else if !supported(&kind) || !supported(&request.source) || kind == request.source {
         bail!("choose a different Claude, Codex or OpenCode profile");
     }
     if !request.destination.is_empty() && kind != request.destination {

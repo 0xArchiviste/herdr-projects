@@ -3144,7 +3144,7 @@ fn provider_switch_checks_live_state_and_primes_the_same_pane_once() {
     *world.agents.borrow_mut() = old("working");
     let opts = crate::provider_switch::SwitchArgs {
         profile: "codex".into(), pane: "w2:p1".into(), source: "claude".into(), destination: "codex".into(),
-        session_id: String::new(), terminal: String::new(), idle_only: true, handoff: "Continues thread t-0001".into(),
+        session_id: String::new(), terminal: String::new(), idle_only: true, from_profile: String::new(), handoff: "Continues thread t-0001".into(),
     };
     let switch = || crate::provider_switch::run(&world.ctx(), "demo", Some(&t.id), &opts);
     assert!(switch().unwrap_err().to_string().contains("agent_working"));
@@ -3179,5 +3179,62 @@ fn provider_switch_checks_live_state_and_primes_the_same_pane_once() {
     assert_eq!((after.pane_id, after.cwd), (t.pane_id, t.cwd));
     assert_eq!(world.runner.count("agent prompt w2:p1 Continues thread"), 1);
     assert!(switch().is_err());
+    assert_eq!(world.runner.count("agent start"), 1);
+}
+
+// An automatic profile switch must refuse a stale profile and preserve the
+// same-pane handoff when both profiles run OpenCode.
+#[test]
+fn provider_switch_checks_the_old_opencode_profile_before_replacing_it() {
+    let world = World::new();
+    let ctx = world.ctx();
+    let project = world.project("demo", "a.sock");
+    std::fs::create_dir_all(&ctx.config_dir).unwrap();
+    std::fs::write(ctx.config_dir.join("config.toml"), concat!(
+        "[profiles.ds41]\nagent = 'opencode'\nmodel = 'refuseless/deepseek'\n",
+        "[profiles.qwen-local]\nagent = 'opencode'\nmodel = 'cerobi/qwen'\n",
+    )).unwrap();
+    let t = world.thread(&project, world.home.path(), |t| {
+        t.profile = "ds41".into();
+        t.agent = "opencode".into();
+    });
+    let cwd = &t.cwd;
+    *world.panes.borrow_mut() = format!("[{}]", pane_json("w2", "w2:t1", "w2:p1", cwd));
+    let new = agent_json("w2", "w2:t1", "w2:p1", cwd, &t.agent_name, "idle").replace("claude", "opencode");
+    *world.agents.borrow_mut() = format!("[{new}]");
+    *world.screen.borrow_mut() = include_str!("../tests/fixtures/prompt_box/opencode-empty-session.ansi").into();
+    let mut opts = crate::provider_switch::SwitchArgs {
+        profile: "qwen-local".into(), pane: "w2:p1".into(), source: "opencode".into(),
+        destination: "opencode".into(), session_id: String::new(), terminal: String::new(),
+        idle_only: true, from_profile: "stale".into(), handoff: "Continue the original task".into(),
+    };
+    assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
+    assert_eq!(world.runner.count("agent send-keys"), 0);
+    opts.from_profile.clear();
+    assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
+    assert_eq!(world.runner.count("agent send-keys"), 0);
+
+    opts.from_profile = "ds41".into();
+    let agents = world.agents.clone();
+    world.runner.on("agent send-keys w2:p1 esc", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent send-keys w2:p1 ctrl+d"),
+        move |_| {
+            *agents.borrow_mut() = "[]".into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    world.runner.on("pane process-info", ok(r#"{"result":{"process_info":{"shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42}]}}}"#));
+    world.runner.on("agent prompt w2:p1", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent start") && cmd.display().contains("cerobi/qwen"),
+        move |_| Ok(ok(&format!(r#"{{"result":{{"agent":{new}}}}}"#))),
+    );
+    crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!((after.profile.as_str(), after.agent.as_str()), ("qwen-local", "opencode"));
+    assert_eq!((after.pane_id, after.cwd), (t.pane_id, t.cwd));
+    assert_eq!(world.runner.count("agent prompt w2:p1 Continue the original task"), 1);
+    assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
     assert_eq!(world.runner.count("agent start"), 1);
 }
