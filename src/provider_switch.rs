@@ -27,7 +27,7 @@ pub struct Target {
     /// Queue and bulk requests only switch at an idle composer.
     #[arg(long)]
     pub idle_only: bool,
-    /// Allow an idle OpenCode profile change only from this recorded profile.
+    /// Allow an idle same-harness profile change only from this recorded profile.
     #[arg(long, requires = "idle_only")]
     pub from_profile: Option<String>,
 }
@@ -166,10 +166,10 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
     if !request.from_profile.is_empty() {
         let recorded = record.as_ref().map_or(coordinator.profile.as_str(), |t| t.profile.as_str());
-        if !request.idle_only || request.source != "opencode" || kind != "opencode"
+        if !request.idle_only || !supported(&request.source) || request.source != kind
             || recorded != request.from_profile || profile_name == recorded
         {
-            bail!("profile_changed: expected a different idle OpenCode profile from the recorded source");
+            bail!("profile_changed: expected a different idle profile from the recorded source on the same harness");
         }
     } else if !supported(&kind) || !supported(&request.source) || kind == request.source {
         bail!("choose a different Claude, Codex or OpenCode profile");
