@@ -12,7 +12,7 @@ use crate::runner::{Cmd, Output, Runner};
 pub const SSH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SSH_START_TIMEOUT: Duration = Duration::from_secs(25);
 pub const COPY_TIMEOUT: Duration = Duration::from_secs(60);
-const SSH_OPTIONS: [&str; 4] = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes"];
+const SSH_OPTIONS: [&str; 6] = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "ForwardAgent=no"];
 
 /// Single-quote escaping: safe for any value in an `sh` command string. Plain
 /// words are left bare so printed commands stay readable and stable.
@@ -56,6 +56,14 @@ fn saved(runner: &dyn Runner, herdr_bin: &str) -> Vec<SavedMachine> {
 /// `(label, ssh target)` of every machine `herdr machine list` saves.
 pub fn saved_machines(runner: &dyn Runner, herdr_bin: &str) -> Vec<(String, String)> {
     saved(runner, herdr_bin).into_iter().map(|m| (if m.label.is_empty() { m.id } else { m.label }, m.target)).collect()
+}
+
+/// Resolve IDs of saved Herdr machines as well as their labels. Both
+/// spellings must go through the same placement checks.
+pub fn saved_label(runner: &dyn Runner, herdr_bin: &str, machine: &str) -> Option<String> {
+    saved(runner, herdr_bin).into_iter()
+        .find(|entry| entry.id == machine && !entry.label.is_empty())
+        .map(|entry| entry.label)
 }
 
 /// The SSH target of a saved machine: from `herdr machine list --json`, else
@@ -389,12 +397,12 @@ mod tests {
     }
 
     #[test]
-    fn ssh_always_uses_batch_mode_a_connect_timeout_and_a_separator() {
+    fn ssh_disables_forwarding_and_uses_batch_mode_timeout_and_separator() {
         let runner = FakeRunner::new();
         runner.on("ssh", ok(""));
         ssh(&runner, "user@host", "true", None, SSH_TIMEOUT).unwrap();
         let calls = runner.calls.borrow();
-        assert_eq!(&calls[0].args[..6], ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "--", "user@host"]);
+        assert_eq!(&calls[0].args[..8], ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "--", "user@host"]);
         drop(calls);
         assert!(ssh(&runner, "-oProxyCommand=evil", "true", None, SSH_TIMEOUT).is_err());
         assert!(ssh(&runner, "host; rm -rf ~", "true", None, SSH_TIMEOUT).is_err());
