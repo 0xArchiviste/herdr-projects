@@ -33,6 +33,7 @@ mod setup;
 mod sidebar;
 mod spaces;
 mod steps;
+mod swarm;
 mod sweep;
 mod tasks;
 mod thread;

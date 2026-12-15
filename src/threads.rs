@@ -10,8 +10,8 @@ use crate::herdr::{Agent, Herdr, Pane};
 use crate::paths::Ctx;
 use crate::project::{self, Project};
 use crate::runner::{Cmd, Runner};
-use crate::thread::{self, CopyOutcome, Group, Kind, Live, Status, Thread};
-use crate::{coordinator, remote, ticker};
+use crate::thread::{self, CopyOutcome, Credentials, Group, Kind, Live, Status, Thread};
+use crate::{coordinator, remote, swarm, ticker};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -72,6 +72,9 @@ pub struct StartArgs {
     pub title: String,
     pub repo: Option<String>,
     pub machine: Option<String>,
+    pub explicit_machine: bool,
+    pub credentials: Credentials,
+    pub fleet_config: Option<std::path::PathBuf>,
     /// The profile (`--profile`), default `thread_profile` in PROJECT.md;
     /// it must be on the project's allow-list.
     pub profile: Option<String>,
@@ -153,24 +156,55 @@ pub fn start(ctx: &Ctx, slug: &str, args: StartArgs) -> Result<Thread> {
     let view = require_session(ctx, &project)?;
 
     let listed = args.repo.as_ref().and_then(|repo| settings.repos.iter().find(|r| &r.path == repo));
-    let machine = args.machine.clone().or_else(|| listed.and_then(|r| r.machine.clone())).unwrap_or_default();
-    let repo = match (&args.repo, machine.is_empty()) {
-        (None, false) => bail!("a remote thread needs --repo: a task with no repository runs as a tab in the project's own workspace, which is local"),
-        (None, true) => String::new(),
-        // A remote path is stored as it is on its own machine.
-        (Some(repo), false) => repo.clone(),
-        (Some(repo), true) => {
-            let path = std::fs::canonicalize(repo)
-                .with_context(|| format!("repository {repo} does not exist"))?
-                .to_string_lossy()
-                .into_owned();
+    let requested_machine = args.machine.as_deref().or_else(|| listed.and_then(|r| r.machine.as_deref()));
+    let explicit_worker = requested_machine == Some(swarm::WORKER) && args.explicit_machine;
+    let try_worker = explicit_worker || (args.credentials == Credentials::None && matches!(requested_machine, None | Some(swarm::WORKER)));
+    let mut placement_reason = String::new();
+    let mut worker_lock = None;
+    let worker = if try_worker {
+        match swarm::lock(&ctx.root).and_then(|lock| {
+            worker_lock = Some(lock);
+            swarm::prepare(ctx, &project, &settings, &view.herdr, &args, explicit_worker)
+        }) {
+            Ok(placement) => Some(placement),
+            Err(error) if explicit_worker => return Err(error.context("cannot place thread on w1")),
+            Err(error) => {
+                drop(worker_lock.take());
+                placement_reason = format!("w1 placement skipped: {error:#}. Running at home.");
+                eprintln!("{placement_reason}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let machine = if worker.is_some() {
+        swarm::WORKER
+    } else {
+        match requested_machine {
+            None | Some("home" | swarm::WORKER) => "",
+            Some(machine) => machine,
+        }
+    };
+    let repo = match (&worker, &args.repo, machine.is_empty()) {
+        (Some(worker), _, _) => worker.repo.clone(),
+        (None, None, false) => bail!("a remote thread needs --repo: a task with no repository runs as a tab in the project's own workspace, which is local"),
+        (None, None, true) => String::new(),
+        (None, Some(repo), false) => repo.clone(),
+        (None, Some(repo), true) => {
+            let path = match std::fs::canonicalize(repo) {
+                Ok(path) => path.to_string_lossy().into_owned(),
+                Err(_) if requested_machine == Some(swarm::WORKER) => swarm::matching_repo(&settings, repo, repo)
+                    .context("cannot find the worker repository's home checkout")?,
+                Err(error) => return Err(error).with_context(|| format!("repository {repo} does not exist")),
+            };
             if !settings.repos.iter().any(|r| r.path == path || &r.path == repo) {
                 eprintln!("warning: {path} is not listed in `repos` in PROJECT.md");
             }
             path
         }
     };
-    if !machine.is_empty() && listed.is_none() {
+    if !machine.is_empty() && worker.is_none() && listed.is_none() {
         eprintln!("warning: {repo} on {machine} is not listed in `repos` in PROJECT.md");
     }
 
@@ -182,15 +216,24 @@ pub fn start(ctx: &Ctx, slug: &str, args: StartArgs) -> Result<Thread> {
         );
     }
 
-    let profile = thread_profile(ctx, &project, &machine, args.profile.as_deref())?;
+    let (profile, base, origin) = match worker {
+        Some(placement) => (placement.profile, placement.commit, placement.origin),
+        None => (thread_profile(ctx, &project, machine, args.profile.as_deref())?, args.base.unwrap_or_default(), String::new()),
+    };
     let kind = placement(args.kind, !repo.is_empty(), !machine.is_empty())?;
+    if project.status() != project::Status::Active {
+        bail!("`{slug}` is no longer active; thread start is refused");
+    }
     let record = thread::allocate(&project, |t| {
         t.title = args.title.trim().to_string();
         t.kind = kind;
         t.repo = repo.clone();
-        t.machine = machine.clone();
+        t.machine = machine.to_string();
+        t.credentials = args.credentials;
+        t.placement_reason = placement_reason;
         profile.apply(t);
-        t.base = args.base.clone().unwrap_or_default();
+        t.origin = origin;
+        t.base = base;
     })?;
     let id = record.id.clone();
     {
@@ -222,8 +265,13 @@ fn place_and_brief(ctx: &Ctx, project: &Project, view: &SessionView, id: &str, r
         Kind::Worktree if record.is_remote() => {
             // The same steps on the thread's own machine: git over ssh, herdr
             // through `--machine`.
-            let target = remote::ssh_target(runner, &ctx.env.herdr_bin(), &ctx.config_dir, &record.machine)?;
-            let (origin, base) = remote::repo_info(runner, &target, &record.repo, &record.base)?;
+            let (origin, base) = if record.machine == swarm::WORKER {
+                // A managed worker starts from the audited, published commit.
+                (record.origin.clone(), record.base.clone())
+            } else {
+                let target = remote::ssh_target(runner, &ctx.env.herdr_bin(), &ctx.config_dir, &record.machine)?;
+                remote::repo_info(runner, &target, &record.repo, &record.base)?
+            };
             let branch = thread::branch_name(slug, id, &record.title);
             let (created, path, cwd) = view.herdr.on_machine(&record.machine).worktree_create(&record.repo, &branch, &base, &record.title)?;
             thread::update(project, id, |t| {
@@ -1122,7 +1170,7 @@ pub fn print_list(ctx: &Ctx, slug: &str, json: bool) -> Result<()> {
         return Ok(());
     }
     for row in rows {
-        println!("{}\t{}\t{}\t{}", row.thread.id, row.group.label(), row.note, row.thread.title);
+        println!("{}\t{}\t{}\t{}\t{}", row.thread.id, row.group.label(), row.note, row.thread.credentials, row.thread.title);
     }
     Ok(())
 }

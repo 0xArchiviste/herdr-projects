@@ -12,7 +12,7 @@ use crate::runner::{Cmd, Output, Runner};
 pub const SSH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SSH_START_TIMEOUT: Duration = Duration::from_secs(25);
 pub const COPY_TIMEOUT: Duration = Duration::from_secs(60);
-const SSH_OPTIONS: [&str; 4] = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes"];
+const SSH_OPTIONS: [&str; 6] = ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "ForwardAgent=no"];
 
 /// Single-quote escaping: safe for any value in an `sh` command string. Plain
 /// words are left bare so printed commands stay readable and stable.
@@ -389,12 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn ssh_always_uses_batch_mode_a_connect_timeout_and_a_separator() {
+    fn ssh_disables_forwarding_and_uses_batch_mode_timeout_and_separator() {
         let runner = FakeRunner::new();
         runner.on("ssh", ok(""));
         ssh(&runner, "user@host", "true", None, SSH_TIMEOUT).unwrap();
         let calls = runner.calls.borrow();
-        assert_eq!(&calls[0].args[..6], ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "--", "user@host"]);
+        assert_eq!(&calls[0].args[..8], ["-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "--", "user@host"]);
         drop(calls);
         assert!(ssh(&runner, "-oProxyCommand=evil", "true", None, SSH_TIMEOUT).is_err());
         assert!(ssh(&runner, "host; rm -rf ~", "true", None, SSH_TIMEOUT).is_err());

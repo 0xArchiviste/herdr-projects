@@ -294,3 +294,36 @@ fn update_refuses_in_this_fork() {
         assert!(stderr.contains("this fork does not self-update; herdr-dash will take over updates"), "{stderr}");
     }
 }
+
+#[test]
+fn thread_start_credentials_accepts_three_values_and_rejects_other_values() {
+    let home = tempfile::tempdir().unwrap();
+    for level in ["none", "maybe", "required", "never"] {
+        let out = hp(home.path(), &["thread", "start", "ghost", "--title", "Test", "--task-file", "/dev/null", "--credentials", level]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if level == "never" {
+            assert!(stderr.contains("invalid value 'never'"), "{stderr}");
+        } else {
+            assert!(stderr.contains("no project"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn thread_show_and_list_expose_credentials_and_default_legacy_records() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("root");
+    let root = root.to_str().unwrap();
+    assert!(hp(home.path(), &["--root", root, "new", "demo"]).status.success());
+    for (id, record, expected) in [("t-0001", "", "maybe"), ("t-0002", "credentials = 'none'\n", "none")] {
+        std::fs::write(Path::new(root).join(format!("demo/threads/{id}.toml")), format!("id = '{id}'\n{record}")).unwrap();
+        let show = hp(home.path(), &["--root", root, "thread", "show", "demo", id, "--json"]);
+        assert!(show.status.success());
+        let row: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+        assert_eq!(row["credentials"], expected);
+    }
+    let out = hp(home.path(), &["--root", root, "thread", "list", "demo"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.lines().any(|line| line.contains("t-0001") && line.contains("maybe")));
+    assert!(text.lines().any(|line| line.contains("t-0002") && line.contains("none")));
+}
