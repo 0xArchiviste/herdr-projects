@@ -15,7 +15,8 @@ use anyhow::{Result, bail};
 use crate::paths::{self, Ctx};
 
 /// What `update` (and `update --check`) answers, word for word.
-pub const NO_SELF_UPDATE: &str = "this fork does not self-update; herdr-dash will take over updates. Nothing was changed.";
+pub const NO_SELF_UPDATE: &str =
+    "this fork does not self-update; herdr-dash will take over updates. Nothing was changed.";
 
 /// The plugin root this binary was built in (`<root>/target/release/herdr-projects`).
 pub fn own_root() -> Option<PathBuf> {
@@ -38,11 +39,23 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let env = crate::paths::Env::for_test(home.path(), &[]);
         let runner = FakeRunner::new();
-        let ctx = Ctx { env: &env, root: home.path().join("root"), config_dir: home.path().join("cfg"), runner: &runner, detached_ticker: false };
+        let ctx = Ctx {
+            env: &env,
+            root: home.path().join("root"),
+            config_dir: home.path().join("cfg"),
+            runner: &runner,
+            detached_ticker: false,
+        };
         for check in [false, true] {
             let error = run(&ctx, check).unwrap_err().to_string();
-            assert!(error.contains("this fork does not self-update; herdr-dash will take over updates"), "{error}");
+            assert!(
+                error.contains("this fork does not self-update; herdr-dash will take over updates"),
+                "{error}"
+            );
         }
-        assert!(runner.calls.borrow().is_empty(), "update must not call herdr, git or the network");
+        assert!(
+            runner.calls.borrow().is_empty(),
+            "update must not call herdr, git or the network"
+        );
     }
 }
