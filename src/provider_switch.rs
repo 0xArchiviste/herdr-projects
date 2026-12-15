@@ -190,7 +190,7 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     if old.agent_status == "working" {
         bail!("agent_working: wait until the agent is idle");
     }
-    if !old.ready() && !(allow_blocked && old.agent_status == "blocked") {
+    if !(old.ready() || allow_blocked && old.agent_status == "blocked") {
         bail!("agent_not_idle: wait until the agent is idle");
     }
     if old.ready() {
