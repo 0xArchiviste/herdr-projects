@@ -3028,3 +3028,55 @@ fn coordinator_prompt_reaches_its_own_project_s_coordinator_not_one_whose_shell_
         .collect();
     assert_eq!(sent, [("wH:p1".to_string(), "Merge the open PRs.".to_string()), ("wW:p1".to_string(), "Status?".to_string())]);
 }
+
+// A switch may race with new work, change a reused pane, or submit the
+// continuation twice. The fixture changes the old pane to a shell only
+// after a graceful exit, then returns the replacement in that same pane.
+#[test]
+fn provider_switch_checks_live_state_and_primes_the_same_pane_once() {
+    let world = World::new();
+    let project = world.project("demo", "a.sock");
+    let t = world.thread(&project, world.home.path(), |_| {});
+    let cwd = &t.cwd;
+    *world.panes.borrow_mut() = format!("[{}]", pane_json("w2", "w2:t1", "w2:p1", cwd));
+    let old = |state| format!("[{}]", agent_json("w2", "w2:t1", "w2:p1", cwd, &t.agent_name, state));
+    *world.agents.borrow_mut() = old("working");
+    let opts = crate::provider_switch::SwitchArgs {
+        profile: "codex".into(), pane: "w2:p1".into(), source: "claude".into(),
+        session_id: String::new(), terminal: String::new(), idle_only: true, handoff: "Continues thread t-0001".into(),
+    };
+    let switch = || crate::provider_switch::run(&world.ctx(), "demo", Some(&t.id), &opts);
+    assert!(switch().unwrap_err().to_string().contains("agent_working"));
+    assert_eq!(world.runner.count("agent send-keys"), 0);
+    assert_eq!(thread::load(&project, &t.id).unwrap().agent, "claude");
+
+    *world.agents.borrow_mut() = old("idle");
+    let agents = world.agents.clone();
+    world.runner.on("agent send-keys w2:p1 esc", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent prompt w2:p1 /exit"),
+        move |_| {
+            *agents.borrow_mut() = "[]".into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    world.runner.on("pane process-info", ok(r#"{"result":{"process_info":{"shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42}]}}}"#));
+    let new = agent_json("w2", "w2:t1", "w2:p1", cwd, &t.agent_name, "idle").replace("claude", "codex");
+    world.runner.on("agent prompt w2:p1", ok(r#"{"result":{}}"#));
+    // The new agent's empty composer must be recognized before handoff.
+    let screen = world.screen.clone();
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent start"),
+        move |_| {
+            *screen.borrow_mut() = "› \u{1b}[2mImplement {feature}\u{1b}[0m\n  ? for shortcuts\n".into();
+            Ok(ok(&format!(r#"{{"result":{{"agent":{new}}}}}"#)))
+        },
+    );
+    switch().unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!((after.profile.as_str(), after.agent.as_str()), ("codex", "codex"));
+    assert_eq!((after.pane_id, after.cwd), (t.pane_id, t.cwd));
+    assert_eq!(world.runner.count("agent prompt w2:p1 Continues thread"), 1);
+    assert!(switch().is_err());
+    assert_eq!(world.runner.count("agent start"), 1);
+}
