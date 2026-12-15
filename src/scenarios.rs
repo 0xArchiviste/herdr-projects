@@ -3042,7 +3042,7 @@ fn provider_switch_checks_live_state_and_primes_the_same_pane_once() {
     let old = |state| format!("[{}]", agent_json("w2", "w2:t1", "w2:p1", cwd, &t.agent_name, state));
     *world.agents.borrow_mut() = old("working");
     let opts = crate::provider_switch::SwitchArgs {
-        profile: "codex".into(), pane: "w2:p1".into(), source: "claude".into(),
+        profile: "codex".into(), pane: "w2:p1".into(), source: "claude".into(), destination: "codex".into(),
         session_id: String::new(), terminal: String::new(), idle_only: true, handoff: "Continues thread t-0001".into(),
     };
     let switch = || crate::provider_switch::run(&world.ctx(), "demo", Some(&t.id), &opts);

@@ -19,6 +19,8 @@ pub struct Target {
     #[arg(long)]
     pub source: String,
     #[arg(long, default_value = "")]
+    pub destination: String,
+    #[arg(long, default_value = "")]
     pub session_id: String,
     #[arg(long, default_value = "")]
     pub terminal: String,
@@ -31,6 +33,7 @@ pub struct SwitchArgs {
     pub profile: String,
     pub pane: String,
     pub source: String,
+    pub destination: String,
     pub session_id: String,
     pub terminal: String,
     pub idle_only: bool,
@@ -43,6 +46,7 @@ impl Target {
             profile,
             pane,
             source,
+            destination,
             session_id,
             terminal,
             idle_only,
@@ -51,6 +55,7 @@ impl Target {
             profile,
             pane,
             source,
+            destination,
             session_id,
             terminal,
             idle_only,
@@ -93,8 +98,8 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
         .context("no recorded project session")?;
     let record = id.map(|id| thread::load(&project, id)).transpose()?;
     let (pane, cwd, name, role) = if let Some(t) = &record {
-        if t.status != Status::Open || t.prompt_pending || t.is_remote() {
-            bail!("the thread must be an open local thread that received its brief");
+        if t.status != Status::Open || t.prompt_pending {
+            bail!("the thread must be open and have received its brief");
         }
         (
             t.pane_id.as_str(),
@@ -117,33 +122,51 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     let config = profiles::load(&ctx.config_dir)?;
     let safety = project.safety(&ctx.config_dir)?;
     let (settings, _) = project.read_project_md()?;
-    let profile = profiles::resolve(
-        &config,
-        &safety,
-        &settings,
-        role,
-        Some(&request.profile),
-        slug,
-    )?;
-    let kind = profile.agent();
-    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
-    if !supported(kind) || !supported(&request.source) || kind == request.source {
-        bail!("choose a different Claude, Codex or OpenCode profile");
-    }
-    let extra = if id.is_some() {
-        &safety.thread_agent_args
-    } else {
-        &safety.coordinator_agent_args
-    };
-    let legacy = profiles::legacy_agent(&config, &settings, role);
-    let args = safety.launch_args(
-        kind,
-        &profiles::expand_home(
+    let machine = record.as_ref().map_or("", |t| t.machine.as_str());
+    let (profile_name, kind, launch_args, remote_args) = if machine.is_empty() {
+        let profile = profiles::resolve(
+            &config,
+            &safety,
+            &settings,
+            role,
+            Some(&request.profile),
+            slug,
+        )?;
+        let extra = if id.is_some() {
+            &safety.thread_agent_args
+        } else {
+            &safety.coordinator_agent_args
+        };
+        let legacy = profiles::legacy_agent(&config, &settings, role);
+        let args = profiles::expand_home(
             &profiles::launch_args(&profile, extra, &legacy),
             &ctx.env.home,
-        ),
-    );
-    let herdr = Herdr::new(ctx.env.herdr_bin(), &coordinator.socket, ctx.runner);
+        );
+        (
+            profile.name.clone(),
+            profile.agent().to_string(),
+            args,
+            None,
+        )
+    } else {
+        let profile =
+            crate::threads::thread_profile(ctx, &project, machine, Some(&request.profile))?;
+        let args = profile
+            .remote_args
+            .clone()
+            .context("the worker did not resolve its launch arguments")?;
+        (profile.name, profile.agent, args, profile.remote_args)
+    };
+    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
+    if !supported(&kind) || !supported(&request.source) || kind == request.source {
+        bail!("choose a different Claude, Codex or OpenCode profile");
+    }
+    if !request.destination.is_empty() && kind != request.destination {
+        bail!("the chosen profile resolves to a different provider on this machine");
+    }
+    let args = safety.launch_args(&kind, &launch_args);
+    let herdr =
+        Herdr::new(ctx.env.herdr_bin(), &coordinator.socket, ctx.runner).on_machine(machine);
     let old_agent = || -> Result<Agent> {
         let agent = herdr
             .agent_list()?
@@ -185,17 +208,21 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     // empty input box. A blocked dialog that remains open needs the user.
     herdr.agent_send_keys(pane, &["esc".into()])?;
     let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
+    let ready = loop {
         let old = old_agent()?;
+        if latest.ready() && old.state_change_seq != latest.state_change_seq {
+            bail!("agent_working: the source changed state after the switch preflight");
+        }
         if old.ready() && matches_composer(&herdr, &old).is_ok() {
-            break;
+            break old;
         }
         if old.agent_status == "working" || Instant::now() >= deadline {
             bail!("agent_not_idle: the source did not return to an empty idle composer");
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    if !old_agent()?.ready() {
+    };
+    let final_check = old_agent()?;
+    if !final_check.ready() || final_check.state_change_seq != ready.state_change_seq {
         bail!("agent_working: the source is no longer idle");
     }
     if old.agent == "opencode" {
@@ -237,28 +264,28 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
         name
     };
     let replacement = herdr
-        .agent_start(name, kind, pane, &args)
+        .agent_start(name, &kind, pane, &args)
         .context("the old agent exited; the replacement did not start")?;
     if replacement.pane_id != pane || replacement.agent != kind {
         bail!("the replacement was detected in an unexpected pane or harness");
     }
     if let Some(id) = id {
         thread::update(&project, id, |t| {
-            t.profile = profile.name.clone();
-            t.agent = kind.into();
+            t.profile = profile_name.clone();
+            t.agent = kind.clone();
             t.agent_name = name.into();
             t.agent_args.clear();
-            t.profile_args.clear();
-            t.remote_profile = false;
+            t.remote_profile = remote_args.is_some();
+            t.profile_args = remote_args.unwrap_or_default();
         })?;
     } else {
         project.update_coordinator(|c| {
-            c.profile = profile.name.clone();
-            c.agent = kind.into();
+            c.profile = profile_name.clone();
+            c.agent = kind.clone();
             c.agent_name = name.into();
             c.agent_session = replacement.session_id().into();
         })?;
-        crate::settings::set(ctx, slug, "coordinator_profile", &profile.name)?;
+        crate::settings::set(ctx, slug, "coordinator_profile", &profile_name)?;
     }
     matches_composer(&herdr, &replacement)
         .context("replacement started; handoff needs manual delivery")?;
@@ -270,6 +297,6 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
                 e.code
             )
         })?;
-    println!("switched {slug} to {} in {pane}", profile.name);
+    println!("switched {slug} to {profile_name} in {pane}");
     Ok(())
 }
