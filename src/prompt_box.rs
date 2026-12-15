@@ -71,7 +71,12 @@ fn parse(screen: &str) -> Vec<Line> {
             '\n' => lines.push(std::mem::take(&mut line)),
             '\r' => {}
             c if c.is_control() => {}
-            c => line.push(Cell { ch: c, dim, reverse, bg: bg.clone() }),
+            c => line.push(Cell {
+                ch: c,
+                dim,
+                reverse,
+                bg: bg.clone(),
+            }),
         }
     }
     if !line.is_empty() {
@@ -81,7 +86,11 @@ fn parse(screen: &str) -> Vec<Line> {
 }
 
 fn sgr(params: &str, dim: &mut bool, reverse: &mut bool, bg: &mut String) {
-    let codes: Vec<&str> = if params.is_empty() { vec!["0"] } else { params.split(';').collect() };
+    let codes: Vec<&str> = if params.is_empty() {
+        vec!["0"]
+    } else {
+        params.split(';').collect()
+    };
     let mut i = 0;
     while i < codes.len() {
         match codes[i] {
@@ -141,7 +150,9 @@ fn is_labelled_rule(line: &[Cell]) -> bool {
     let t = text(line);
     let t = t.trim();
     let dashes = t.chars().filter(|c| *c == '─').count();
-    dashes >= 10 && t.starts_with("──") && t.split('─').filter(|s| !s.trim().is_empty()).count() <= 1
+    dashes >= 10
+        && t.starts_with("──")
+        && t.split('─').filter(|s| !s.trim().is_empty()).count() <= 1
 }
 
 /// The typed text in a box's cells: non-blank, not dim, and not a
@@ -165,24 +176,40 @@ fn typed(cells: &[Cell]) -> String {
 /// The input box's cells, one entry per line, or `None` when it is not on
 /// the screen.
 fn input_box(kind: &str, lines: &[Line]) -> Option<Vec<Line>> {
-    let last = |pred: &dyn Fn(usize, &Line) -> bool| lines.iter().enumerate().rev().find(|(i, l)| pred(*i, l)).map(|(i, _)| i);
+    let last = |pred: &dyn Fn(usize, &Line) -> bool| {
+        lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, l)| pred(*i, l))
+            .map(|(i, _)| i)
+    };
     match kind {
         // `❯` right under the top border, continued until the next rule.
         "claude" => {
-            let at = last(&|i, l| trimmed_starts(l, "❯") && i > 0 && is_labelled_rule(&lines[i - 1]))?;
+            let at =
+                last(&|i, l| trimmed_starts(l, "❯") && i > 0 && is_labelled_rule(&lines[i - 1]))?;
             let end = (at + 1..lines.len()).find(|&i| is_rule(&lines[i]))?;
             let mut rows = vec![after(&lines[at], '❯')?];
             rows.extend(lines[at + 1..end].iter().cloned());
             Some(rows)
         }
-        "codex" => last(&|_, l| trimmed_starts(l, "›")).and_then(|at| after(&lines[at], '›')).map(|row| vec![row]),
-        "cursor" => last(&|_, l| trimmed_starts(l, "→")).and_then(|at| after(&lines[at], '→')).map(|row| vec![row]),
+        "codex" => last(&|_, l| trimmed_starts(l, "›"))
+            .and_then(|at| after(&lines[at], '›'))
+            .map(|row| vec![row]),
+        "cursor" => last(&|_, l| trimmed_starts(l, "→"))
+            .and_then(|at| after(&lines[at], '→'))
+            .map(|row| vec![row]),
         // `│ > ` (or `!` shell mode, `*` yolo mode) in a bordered box.
         "gemini" => {
             let at = last(&|_, l| {
                 let t = text(l);
                 let t = t.trim_start();
-                t.starts_with('│') && matches!(t['│'.len_utf8()..].trim_start().chars().next(), Some('>' | '!' | '*'))
+                t.starts_with('│')
+                    && matches!(
+                        t['│'.len_utf8()..].trim_start().chars().next(),
+                        Some('>' | '!' | '*')
+                    )
             })?;
             let end = (at + 1..lines.len()).find(|&i| trimmed_starts(&lines[i], "╰"))?;
             let mut rows = Vec::new();
@@ -204,7 +231,10 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<Vec<Line>> {
         // so the session sidebar to its right is left out.
         "opencode" => {
             let bottom = last(&|_, l| trimmed_starts(l, "╹"))?;
-            let top = (0..bottom).rev().take_while(|&i| trimmed_starts(&lines[i], "┃")).last()?;
+            let top = (0..bottom)
+                .rev()
+                .take_while(|&i| trimmed_starts(&lines[i], "┃"))
+                .last()?;
             if bottom - top < 2 {
                 return None;
             }
@@ -243,7 +273,11 @@ pub fn check(kind: &str, screen: &str) -> Draft {
 pub fn box_text(kind: &str, screen: &str) -> Option<String> {
     let lines = parse(screen);
     let rows = input_box(kind, &lines)?;
-    let typed: Vec<String> = rows.iter().map(|row| typed(row).trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let typed: Vec<String> = rows
+        .iter()
+        .map(|row| typed(row).trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
     match typed.as_slice() {
         [only] if placeholders(kind).iter().any(|p| only.starts_with(p)) => Some(String::new()),
         _ => Some(typed.join(" ")),
@@ -252,12 +286,19 @@ pub fn box_text(kind: &str, screen: &str) -> Option<String> {
 
 /// True for the kinds whose input box this module can find.
 pub fn knows(kind: &str) -> bool {
-    matches!(kind, "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi")
+    matches!(
+        kind,
+        "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi"
+    )
 }
 
 /// The screen's plain text, styling dropped.
 pub fn plain(screen: &str) -> String {
-    parse(screen).iter().map(|line| text(line)).collect::<Vec<_>>().join("\n")
+    parse(screen)
+        .iter()
+        .map(|line| text(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -265,69 +306,203 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> String {
-        std::fs::read_to_string(format!("{}/tests/fixtures/prompt_box/{name}.ansi", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/prompt_box/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
     }
 
     #[test]
     fn every_supported_kind_tells_an_empty_box_from_a_draft() {
         for kind in ["claude", "codex", "cursor", "gemini", "opencode", "pi"] {
-            assert_eq!(check(kind, &fixture(&format!("{kind}-empty"))), Draft::Empty, "{kind} empty");
-            assert_eq!(check(kind, &fixture(&format!("{kind}-draft"))), Draft::Typed, "{kind} draft");
+            assert_eq!(
+                check(kind, &fixture(&format!("{kind}-empty"))),
+                Draft::Empty,
+                "{kind} empty"
+            );
+            assert_eq!(
+                check(kind, &fixture(&format!("{kind}-draft"))),
+                Draft::Typed,
+                "{kind} draft"
+            );
         }
-        assert_eq!(check("claude", &fixture("claude-empty-after-turn")), Draft::Empty);
-        assert_eq!(check("opencode", &fixture("opencode-empty-session")), Draft::Empty);
+        assert_eq!(
+            check("claude", &fixture("claude-empty-after-turn")),
+            Draft::Empty
+        );
+        assert_eq!(
+            check("opencode", &fixture("opencode-empty-session")),
+            Draft::Empty
+        );
     }
 
     #[test]
     fn the_top_border_may_carry_one_label() {
         // Captured from Claude Code 2.1.300 started with `--name hp-demo-t-0001`.
-        assert_eq!(check("claude", &fixture("claude-named-session-draft")), Draft::Typed);
-        assert_eq!(check("claude", &fixture("claude-named-session-empty")), Draft::Empty);
+        assert_eq!(
+            check("claude", &fixture("claude-named-session-draft")),
+            Draft::Typed
+        );
+        assert_eq!(
+            check("claude", &fixture("claude-named-session-empty")),
+            Draft::Empty
+        );
         let d = |n: usize| "─".repeat(n);
         let cases = [
             // Shapes Claude Code draws.
             ("no label", d(70), true),
             ("session name", format!("{} hp-demo-t-0001 ─", d(52)), true),
-            ("session name reaching the pane's edge", format!("{} polish-release-notes", d(54)), true),
+            (
+                "session name reaching the pane's edge",
+                format!("{} polish-release-notes", d(54)),
+                true,
+            ),
             ("agent name", format!("{} @reviewer ─", d(58)), true),
-            ("label with spaces", format!("{} View teammates: `tmux -L claude-swarm a` ─", d(27)), true),
-            ("fast-mode tag and session name", format!("{} fast mode  hp-demo-t-0001 ─", d(41)), true),
-            ("effort and fast-mode tags", format!("{} ultracode  fast mode /fast ─", d(42)), true),
-            ("history position, left-aligned", format!("─── History 3/12 {}", d(53)), true),
-            ("dim label", format!("─── \u{1b}[2mHistory\u{1b}[22m {}", d(58)), true),
-            ("coloured border", format!("\u{1b}[38;5;135m{} hp-demo-t-0001 ─\u{1b}[39m", d(52)), true),
+            (
+                "label with spaces",
+                format!("{} View teammates: `tmux -L claude-swarm a` ─", d(27)),
+                true,
+            ),
+            (
+                "fast-mode tag and session name",
+                format!("{} fast mode  hp-demo-t-0001 ─", d(41)),
+                true,
+            ),
+            (
+                "effort and fast-mode tags",
+                format!("{} ultracode  fast mode /fast ─", d(42)),
+                true,
+            ),
+            (
+                "history position, left-aligned",
+                format!("─── History 3/12 {}", d(53)),
+                true,
+            ),
+            (
+                "dim label",
+                format!("─── \u{1b}[2mHistory\u{1b}[22m {}", d(58)),
+                true,
+            ),
+            (
+                "coloured border",
+                format!("\u{1b}[38;5;135m{} hp-demo-t-0001 ─\u{1b}[39m", d(52)),
+                true,
+            ),
             ("indented", format!("  {} hp-demo-t-0001 ─", d(50)), true),
-            ("non-Latin label", format!("{} Архитектура трёхслойной системы ──", d(40)), true),
+            (
+                "non-Latin label",
+                format!("{} Архитектура трёхслойной системы ──", d(40)),
+                true,
+            ),
             // Lines that only resemble a border.
-            ("two labels", format!("{} a {} b {}", d(10), d(10), d(10)), false),
+            (
+                "two labels",
+                format!("{} a {} b {}", d(10), d(10), d(10)),
+                false,
+            ),
             ("text before the dashes", format!("note {}", d(60)), false),
-            ("prose between two dashes", "─ a note about the box ─".to_string(), false),
+            (
+                "prose between two dashes",
+                "─ a note about the box ─".to_string(),
+                false,
+            ),
             ("fewer than ten dashes", "───── short ─".to_string(), false),
-            ("other box-drawing characters", format!("╭{}╮", d(60)), false),
+            (
+                "other box-drawing characters",
+                format!("╭{}╮", d(60)),
+                false,
+            ),
             // Claude Code truncates a label to the pane's width less three, which can leave no dashes before it.
-            ("label filling a narrow pane", format!(" {} ─", "a-very-long-session-name-that-fills-it"), false),
+            (
+                "label filling a narrow pane",
+                format!(" {} ─", "a-very-long-session-name-that-fills-it"),
+                false,
+            ),
         ];
         for (name, top, want) in cases {
-            assert_eq!(is_labelled_rule(&parse(&top).remove(0)), want, "{name}: {top}");
-            let (empty, typed) = if want { (Draft::Empty, Draft::Typed) } else { (Draft::Unknown, Draft::Unknown) };
-            assert_eq!(check("claude", &format!("{top}\n❯ \n{}\n", d(70))), empty, "{name}, empty box");
-            assert_eq!(check("claude", &format!("{top}\n❯ hello\n{}\n", d(70))), typed, "{name}, typed box");
+            assert_eq!(
+                is_labelled_rule(&parse(&top).remove(0)),
+                want,
+                "{name}: {top}"
+            );
+            let (empty, typed) = if want {
+                (Draft::Empty, Draft::Typed)
+            } else {
+                (Draft::Unknown, Draft::Unknown)
+            };
+            assert_eq!(
+                check("claude", &format!("{top}\n❯ \n{}\n", d(70))),
+                empty,
+                "{name}, empty box"
+            );
+            assert_eq!(
+                check("claude", &format!("{top}\n❯ hello\n{}\n", d(70))),
+                typed,
+                "{name}, typed box"
+            );
         }
     }
 
     #[test]
     fn a_labelled_box_is_read_like_a_plain_one() {
         let plain = "─".repeat(40);
-        for top in [format!("{} Архитектура трёхслойной системы ──", "─".repeat(60)), format!("── Session name {}", "─".repeat(30))] {
+        for top in [
+            format!("{} Архитектура трёхслойной системы ──", "─".repeat(60)),
+            format!("── Session name {}", "─".repeat(30)),
+        ] {
             // Claude Code draws a no-break space after `❯`.
-            assert_eq!(check("claude", &format!("{top}\n❯\u{a0}\n{plain}\n")), Draft::Empty, "{top}");
-            assert_eq!(check("claude", &format!("{top}\n❯\u{a0}\u{1b}[7m \u{1b}[0m\n{plain}\n")), Draft::Empty, "{top}");
-            assert_eq!(check("claude", &format!("{top}\n❯ \u{1b}[2mTry \"fix lint\"\u{1b}[0m\n{plain}\n")), Draft::Empty, "{top}");
-            assert_eq!(check("claude", &format!("{top}\n❯\u{a0}привет, проверь тесты\n{plain}\n")), Draft::Typed, "{top}");
-            assert_eq!(check("claude", &format!("{top}\n❯\u{a0}\n  вторая строка\n{plain}\n")), Draft::Typed, "{top}");
+            assert_eq!(
+                check("claude", &format!("{top}\n❯\u{a0}\n{plain}\n")),
+                Draft::Empty,
+                "{top}"
+            );
+            assert_eq!(
+                check(
+                    "claude",
+                    &format!("{top}\n❯\u{a0}\u{1b}[7m \u{1b}[0m\n{plain}\n")
+                ),
+                Draft::Empty,
+                "{top}"
+            );
+            assert_eq!(
+                check(
+                    "claude",
+                    &format!("{top}\n❯ \u{1b}[2mTry \"fix lint\"\u{1b}[0m\n{plain}\n")
+                ),
+                Draft::Empty,
+                "{top}"
+            );
+            assert_eq!(
+                check(
+                    "claude",
+                    &format!("{top}\n❯\u{a0}привет, проверь тесты\n{plain}\n")
+                ),
+                Draft::Typed,
+                "{top}"
+            );
+            assert_eq!(
+                check(
+                    "claude",
+                    &format!("{top}\n❯\u{a0}\n  вторая строка\n{plain}\n")
+                ),
+                Draft::Typed,
+                "{top}"
+            );
             // A transcript `❯` above the box is still not the box.
-            assert_eq!(check("claude", &format!("❯ an earlier prompt\n\n{top}\n❯\u{a0}\n{plain}\n")), Draft::Empty, "{top}");
-            assert_eq!(check("claude", &format!("❯ an earlier prompt\n{top}\n")), Draft::Unknown, "{top}");
+            assert_eq!(
+                check(
+                    "claude",
+                    &format!("❯ an earlier prompt\n\n{top}\n❯\u{a0}\n{plain}\n")
+                ),
+                Draft::Empty,
+                "{top}"
+            );
+            assert_eq!(
+                check("claude", &format!("❯ an earlier prompt\n{top}\n")),
+                Draft::Unknown,
+                "{top}"
+            );
         }
     }
 
@@ -348,7 +523,10 @@ mod tests {
     #[test]
     fn a_screen_without_the_box_or_an_unknown_kind_is_unknown() {
         assert_eq!(check("copilot", &fixture("claude-empty")), Draft::Unknown);
-        assert_eq!(check("claude", "some output\nno box here\n"), Draft::Unknown);
+        assert_eq!(
+            check("claude", "some output\nno box here\n"),
+            Draft::Unknown
+        );
         assert_eq!(check("codex", &fixture("claude-empty")), Draft::Unknown);
     }
 
@@ -372,7 +550,16 @@ mod tests {
         // One typed character with the harness cursor on it is text, while a
         // cursor on a dim placeholder is not.
         let rule = "─".repeat(40);
-        assert_eq!(check("pi", &format!("{rule}\n\u{1b}[7mx\u{1b}[0m   \n{rule}\n")), Draft::Typed);
-        assert_eq!(check("cursor", "  \u{1b}[2m→ \u{1b}[0m\u{1b}[7mP\u{1b}[0m\u{1b}[2mlan, search\u{1b}[0m\n"), Draft::Empty);
+        assert_eq!(
+            check("pi", &format!("{rule}\n\u{1b}[7mx\u{1b}[0m   \n{rule}\n")),
+            Draft::Typed
+        );
+        assert_eq!(
+            check(
+                "cursor",
+                "  \u{1b}[2m→ \u{1b}[0m\u{1b}[7mP\u{1b}[0m\u{1b}[2mlan, search\u{1b}[0m\n"
+            ),
+            Draft::Empty
+        );
     }
 }

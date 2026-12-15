@@ -19,12 +19,28 @@ fn context_prints_a_usable_prefix_in_a_scrubbed_environment() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("my root");
     let root_arg = root.to_str().unwrap();
-    assert!(hp(home.path(), &["--root", root_arg, "new", "Demo"]).status.success());
+    assert!(
+        hp(home.path(), &["--root", root_arg, "new", "Demo"])
+            .status
+            .success()
+    );
 
-    let out = hp(home.path(), &["--root", root_arg, "context", "demo", "--peek"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = hp(
+        home.path(),
+        &["--root", root_arg, "context", "demo", "--peek"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8(out.stdout).unwrap();
-    let prefix = text.lines().next().unwrap().strip_prefix("Commands: ").unwrap();
+    let prefix = text
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Commands: ")
+        .unwrap();
     // Fixed shape `<binary> --root <root>`, with the spaced root shell-quoted.
     assert_eq!(prefix, format!("{BIN} --root '{root_arg}'"));
 
@@ -36,7 +52,10 @@ fn context_prints_a_usable_prefix_in_a_scrubbed_environment() {
         .output()
         .unwrap();
     assert!(listed.status.success());
-    assert_eq!(String::from_utf8_lossy(&listed.stdout), "demo\tactive\tno threads\n");
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout),
+        "demo\tactive\tno threads\n"
+    );
 }
 
 #[test]
@@ -44,15 +63,38 @@ fn peek_records_nothing_and_context_records_seen_items() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("root");
     let root_arg = root.to_str().unwrap();
-    assert!(hp(home.path(), &["--root", root_arg, "new", "demo"]).status.success());
+    assert!(
+        hp(home.path(), &["--root", root_arg, "new", "demo"])
+            .status
+            .success()
+    );
     let item = "+++\nid = \"20260917T000000Z-routine-r-1\"\nkind = \"routine\"\nsubject = \"r\"\ncreated = \"x\"\nsummary = \"s\"\n+++\n";
-    std::fs::write(root.join("demo/inbox/20260917T000000Z-routine-r-1.md"), item).unwrap();
+    std::fs::write(
+        root.join("demo/inbox/20260917T000000Z-routine-r-1.md"),
+        item,
+    )
+    .unwrap();
     let seen = root.join("demo/.state/inbox-seen.json");
 
-    assert!(hp(home.path(), &["--root", root_arg, "context", "demo", "--peek"]).status.success());
+    assert!(
+        hp(
+            home.path(),
+            &["--root", root_arg, "context", "demo", "--peek"]
+        )
+        .status
+        .success()
+    );
     assert!(!seen.exists());
-    assert!(hp(home.path(), &["--root", root_arg, "context", "demo"]).status.success());
-    assert!(std::fs::read_to_string(&seen).unwrap().contains("routine-r-1"));
+    assert!(
+        hp(home.path(), &["--root", root_arg, "context", "demo"])
+            .status
+            .success()
+    );
+    assert!(
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .contains("routine-r-1")
+    );
 }
 
 #[test]
@@ -60,11 +102,34 @@ fn path_like_names_and_slugs_are_refused() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("root");
     let root_arg = root.to_str().unwrap();
-    assert!(!hp(home.path(), &["--root", root_arg, "new", "../x"]).status.success());
-    assert!(!hp(home.path(), &["--root", root_arg, "open", "../x"]).status.success());
-    assert!(!hp(home.path(), &["--root", root_arg, "context", "../x"]).status.success());
-    assert!(!hp(home.path(), &["--root", root_arg, "thread", "list", "../x"]).status.success());
-    assert!(!hp(home.path(), &["--root", root_arg, "delete", "../x", "--force"]).status.success());
+    assert!(
+        !hp(home.path(), &["--root", root_arg, "new", "../x"])
+            .status
+            .success()
+    );
+    assert!(
+        !hp(home.path(), &["--root", root_arg, "open", "../x"])
+            .status
+            .success()
+    );
+    assert!(
+        !hp(home.path(), &["--root", root_arg, "context", "../x"])
+            .status
+            .success()
+    );
+    assert!(
+        !hp(home.path(), &["--root", root_arg, "thread", "list", "../x"])
+            .status
+            .success()
+    );
+    assert!(
+        !hp(
+            home.path(),
+            &["--root", root_arg, "delete", "../x", "--force"]
+        )
+        .status
+        .success()
+    );
     assert!(!root.exists());
     assert!(!home.path().join("x").exists());
 }
@@ -80,10 +145,10 @@ fn ticker_start_without_projects_creates_nothing() {
 #[cfg(unix)]
 mod progress_hooks {
     use super::*;
+    use serde_json::{Value, json};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
-    use serde_json::{Value, json};
 
     struct Hooks {
         home: tempfile::TempDir,
@@ -99,24 +164,45 @@ mod progress_hooks {
         fn new() -> Self {
             let home = tempfile::tempdir().unwrap();
             let root = home.path().join("root");
-            assert!(hp(home.path(), &["--root", root.to_str().unwrap(), "new", "demo"]).status.success());
+            assert!(
+                hp(
+                    home.path(),
+                    &["--root", root.to_str().unwrap(), "new", "demo"]
+                )
+                .status
+                .success()
+            );
             let cwd = root.join("demo").canonicalize().unwrap();
             let pane = json!({"pane_id":"w1:p1", "terminal_id":"term-1", "workspace_id":"w1", "tab_id":"w1:t1", "cwd":cwd, "agent":"codex", "name":"hpc-demo"});
             let coordinator = json!({"socket":"/managed.sock", "pane_id":"w1:p1", "workspace_id":"w1", "tab_id":"w1:t1", "cwd":cwd, "agent":"codex"});
             let herdr = home.path().join("herdr");
             std::fs::write(&herdr, "#!/bin/sh\necho \"$*\" >> \"$FIXTURES/calls.log\"\ncase \"$*\" in\n  'pane current --current') /bin/cat \"$FIXTURES/current.json\" ;;\n  'pane list') /bin/cat \"$FIXTURES/panes.json\" ;;\n  'agent list') /bin/cat \"$FIXTURES/agents.json\" ;;\n  *) exit 1 ;;\nesac\n").unwrap();
             std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let fixture = Self { home, root, herdr, pane, coordinator, codex_thread_id: Some("main"), agent_reply: None };
+            let fixture = Self {
+                home,
+                root,
+                herdr,
+                pane,
+                coordinator,
+                codex_thread_id: Some("main"),
+                agent_reply: None,
+            };
             fixture.save_coordinator();
             fixture
         }
 
         fn save_coordinator(&self) {
-            std::fs::write(self.root.join("demo/.state/coordinator.json"), self.coordinator.to_string()).unwrap();
+            std::fs::write(
+                self.root.join("demo/.state/coordinator.json"),
+                self.coordinator.to_string(),
+            )
+            .unwrap();
         }
 
         fn thread(&self, machine: &str) {
-            let text = format!("id = 't-0001'\nstatus = 'open'\nkind = 'worktree'\npane_id = 'w1:p1'\nworkspace_id = 'w1'\ntab_id = 'w1:t1'\ncwd = '/separate/worktree'\nagent = 'codex'\nagent_name = 'hpt-demo-t-0001'\nmachine = '{machine}'\n");
+            let text = format!(
+                "id = 't-0001'\nstatus = 'open'\nkind = 'worktree'\npane_id = 'w1:p1'\nworkspace_id = 'w1'\ntab_id = 'w1:t1'\ncwd = '/separate/worktree'\nagent = 'codex'\nagent_name = 'hpt-demo-t-0001'\nmachine = '{machine}'\n"
+            );
             std::fs::write(self.root.join("demo/threads/t-0001.toml"), text).unwrap();
         }
 
@@ -124,22 +210,50 @@ mod progress_hooks {
             for (file, reply) in [
                 ("current.json", json!({"result":{"pane":self.pane}})),
                 ("panes.json", json!({"result":{"panes":[self.pane]}})),
-                ("agents.json", self.agent_reply.clone().unwrap_or_else(|| json!({"result":{"agents":[self.pane]}}))),
+                (
+                    "agents.json",
+                    self.agent_reply
+                        .clone()
+                        .unwrap_or_else(|| json!({"result":{"agents":[self.pane]}})),
+                ),
             ] {
                 std::fs::write(self.home.path().join(file), reply.to_string()).unwrap();
             }
             let mut command = Command::new(BIN);
-            command.env_clear().env("HOME", self.home.path())
-                .env("HERDR_ENV", "1").env("HERDR_PANE_ID", "w1:p1")
-                .env("HERDR_SOCKET_PATH", socket).env("HERDR_BIN_PATH", &self.herdr)
+            command
+                .env_clear()
+                .env("HOME", self.home.path())
+                .env("HERDR_ENV", "1")
+                .env("HERDR_PANE_ID", "w1:p1")
+                .env("HERDR_SOCKET_PATH", socket)
+                .env("HERDR_BIN_PATH", &self.herdr)
                 .env("FIXTURES", self.home.path())
-                .args(["--root", self.root.to_str().unwrap(), "hook", "--agent", "codex"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            if let Some(id) = self.codex_thread_id { command.env("CODEX_THREAD_ID", id); }
+                .args([
+                    "--root",
+                    self.root.to_str().unwrap(),
+                    "hook",
+                    "--agent",
+                    "codex",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(id) = self.codex_thread_id {
+                command.env("CODEX_THREAD_ID", id);
+            }
             let mut child = command.spawn().unwrap();
-            child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(event.to_string().as_bytes())
+                .unwrap();
             let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             assert!(out.stderr.is_empty());
             out
         }
@@ -147,13 +261,29 @@ mod progress_hooks {
         fn check_events(&self, socket: &str, managed: bool) {
             for kind in ["SessionStart", "UserPromptSubmit", "PostToolUse"] {
                 let progress = self.root.join(".progress");
-                if progress.exists() { std::fs::remove_dir_all(&progress).unwrap(); }
+                if progress.exists() {
+                    std::fs::remove_dir_all(&progress).unwrap();
+                }
                 let out = self.run(socket, json!({"hook_event_name":kind, "session_id":"main"}));
-                assert_eq!(!out.stdout.is_empty(), managed, "{kind}: {}", String::from_utf8_lossy(&out.stdout));
-                assert_eq!(progress.exists(), managed, "{kind}: progress record creation");
+                assert_eq!(
+                    !out.stdout.is_empty(),
+                    managed,
+                    "{kind}: {}",
+                    String::from_utf8_lossy(&out.stdout)
+                );
+                assert_eq!(
+                    progress.exists(),
+                    managed,
+                    "{kind}: progress record creation"
+                );
                 if managed {
                     let response: Value = serde_json::from_slice(&out.stdout).unwrap();
-                    assert!(!response["hookSpecificOutput"]["additionalContext"].as_str().unwrap().is_empty());
+                    assert!(
+                        !response["hookSpecificOutput"]["additionalContext"]
+                            .as_str()
+                            .unwrap()
+                            .is_empty()
+                    );
                 }
             }
         }
@@ -175,9 +305,19 @@ mod progress_hooks {
         let log = h.home.path().join("calls.log");
         for kind in ["SessionStart", "UserPromptSubmit", "PostToolUse"] {
             let _ = std::fs::remove_file(&log);
-            assert!(h.run("/managed.sock", json!({"hook_event_name":kind, "session_id":"main"})).stdout.is_empty());
+            assert!(
+                h.run(
+                    "/managed.sock",
+                    json!({"hook_event_name":kind, "session_id":"main"})
+                )
+                .stdout
+                .is_empty()
+            );
             let calls = std::fs::read_to_string(&log).unwrap_or_default();
-            assert!(calls.lines().all(|c| c == "pane current --current"), "{kind}: {calls}");
+            assert!(
+                calls.lines().all(|c| c == "pane current --current"),
+                "{kind}: {calls}"
+            );
         }
     }
 
@@ -215,24 +355,58 @@ mod progress_hooks {
             assert!(h.run("/managed.sock", event).stdout.is_empty());
             assert!(!h.root.join(".progress").exists());
         }
-        assert!(!h.run("/managed.sock", json!({"hook_event_name":"SessionStart", "session_id":"main"})).stdout.is_empty());
-        let file = std::fs::read_dir(h.root.join(".progress")).unwrap().next().unwrap().unwrap().path();
+        assert!(
+            !h.run(
+                "/managed.sock",
+                json!({"hook_event_name":"SessionStart", "session_id":"main"})
+            )
+            .stdout
+            .is_empty()
+        );
+        let file = std::fs::read_dir(h.root.join(".progress"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let before = std::fs::read(&file).unwrap();
         // Exercise the saved session exclusion independently of Codex's env gate.
         h.codex_thread_id = None;
-        assert!(h.run("/managed.sock", json!({"hook_event_name":"PostToolUse", "session_id":"nested"})).stdout.is_empty());
+        assert!(
+            h.run(
+                "/managed.sock",
+                json!({"hook_event_name":"PostToolUse", "session_id":"nested"})
+            )
+            .stdout
+            .is_empty()
+        );
         assert_eq!(std::fs::read(file).unwrap(), before);
     }
 
     #[test]
     fn unmanaged_progress_hooks_leave_existing_records_unchanged() {
         let mut h = Hooks::new();
-        h.run("/managed.sock", json!({"hook_event_name":"SessionStart", "session_id":"main"}));
-        let file = std::fs::read_dir(h.root.join(".progress")).unwrap().next().unwrap().unwrap().path();
+        h.run(
+            "/managed.sock",
+            json!({"hook_event_name":"SessionStart", "session_id":"main"}),
+        );
+        let file = std::fs::read_dir(h.root.join(".progress"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let before = std::fs::read(&file).unwrap();
         h.pane["cwd"] = "/unrelated/repo".into();
         for kind in ["SessionStart", "UserPromptSubmit", "PostToolUse"] {
-            assert!(h.run("/managed.sock", json!({"hook_event_name":kind, "session_id":"main"})).stdout.is_empty());
+            assert!(
+                h.run(
+                    "/managed.sock",
+                    json!({"hook_event_name":kind, "session_id":"main"})
+                )
+                .stdout
+                .is_empty()
+            );
             assert_eq!(std::fs::read(&file).unwrap(), before);
         }
     }
@@ -263,9 +437,15 @@ mod progress_hooks {
         std::fs::remove_file(h.root.join("demo/.state/coordinator.json")).unwrap();
         h.pane["agent"] = "".into();
         h.agent_reply = Some(json!({"result":{"agents":[]}}));
-        let out = h.run("/managed.sock", json!({"hook_event_name":"SessionStart", "session_id":"main"}));
+        let out = h.run(
+            "/managed.sock",
+            json!({"hook_event_name":"SessionStart", "session_id":"main"}),
+        );
         assert!(String::from_utf8_lossy(&out.stdout).contains("# Progress (herdr-projects)"));
-        assert!(!h.root.join("demo/.state/coordinator.json").exists(), "discovery stays read-only");
+        assert!(
+            !h.root.join("demo/.state/coordinator.json").exists(),
+            "discovery stays read-only"
+        );
     }
 
     #[test]
@@ -276,9 +456,19 @@ mod progress_hooks {
         h.pane["cwd"] = "/separate/worktree".into();
         h.pane["agent"] = "".into();
         h.thread("");
-        for reply in [json!({"error":{"code":"timeout", "message":"unavailable"}}), json!({"result":{"agents":null}})] {
+        for reply in [
+            json!({"error":{"code":"timeout", "message":"unavailable"}}),
+            json!({"result":{"agents":null}}),
+        ] {
             h.agent_reply = Some(reply);
-            assert!(h.run("/managed.sock", json!({"hook_event_name":"PostToolUse", "session_id":"main"})).stdout.is_empty());
+            assert!(
+                h.run(
+                    "/managed.sock",
+                    json!({"hook_event_name":"PostToolUse", "session_id":"main"})
+                )
+                .stdout
+                .is_empty()
+            );
             assert!(!h.root.join(".progress").exists());
         }
     }
@@ -291,7 +481,10 @@ fn update_refuses_in_this_fork() {
         let out = hp(home.path(), args);
         assert!(!out.status.success());
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("this fork does not self-update; herdr-dash will take over updates"), "{stderr}");
+        assert!(
+            stderr.contains("this fork does not self-update; herdr-dash will take over updates"),
+            "{stderr}"
+        );
     }
 }
 
@@ -299,7 +492,20 @@ fn update_refuses_in_this_fork() {
 fn thread_start_credentials_accepts_three_values_and_rejects_other_values() {
     let home = tempfile::tempdir().unwrap();
     for level in ["none", "maybe", "required", "never"] {
-        let out = hp(home.path(), &["thread", "start", "ghost", "--title", "Test", "--task-file", "/dev/null", "--credentials", level]);
+        let out = hp(
+            home.path(),
+            &[
+                "thread",
+                "start",
+                "ghost",
+                "--title",
+                "Test",
+                "--task-file",
+                "/dev/null",
+                "--credentials",
+                level,
+            ],
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         if level == "never" {
             assert!(stderr.contains("invalid value 'never'"), "{stderr}");
@@ -314,16 +520,36 @@ fn thread_show_and_list_expose_credentials_and_default_legacy_records() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("root");
     let root = root.to_str().unwrap();
-    assert!(hp(home.path(), &["--root", root, "new", "demo"]).status.success());
-    for (id, record, expected) in [("t-0001", "", "maybe"), ("t-0002", "credentials = 'none'\n", "none")] {
-        std::fs::write(Path::new(root).join(format!("demo/threads/{id}.toml")), format!("id = '{id}'\n{record}")).unwrap();
-        let show = hp(home.path(), &["--root", root, "thread", "show", "demo", id, "--json"]);
+    assert!(
+        hp(home.path(), &["--root", root, "new", "demo"])
+            .status
+            .success()
+    );
+    for (id, record, expected) in [
+        ("t-0001", "", "maybe"),
+        ("t-0002", "credentials = 'none'\n", "none"),
+    ] {
+        std::fs::write(
+            Path::new(root).join(format!("demo/threads/{id}.toml")),
+            format!("id = '{id}'\n{record}"),
+        )
+        .unwrap();
+        let show = hp(
+            home.path(),
+            &["--root", root, "thread", "show", "demo", id, "--json"],
+        );
         assert!(show.status.success());
         let row: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
         assert_eq!(row["credentials"], expected);
     }
     let out = hp(home.path(), &["--root", root, "thread", "list", "demo"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.lines().any(|line| line.contains("t-0001") && line.contains("maybe")));
-    assert!(text.lines().any(|line| line.contains("t-0002") && line.contains("none")));
+    assert!(
+        text.lines()
+            .any(|line| line.contains("t-0001") && line.contains("maybe"))
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("t-0002") && line.contains("none"))
+    );
 }

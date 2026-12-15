@@ -165,11 +165,18 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     };
     let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
     if !request.from_profile.is_empty() {
-        let recorded = record.as_ref().map_or(coordinator.profile.as_str(), |t| t.profile.as_str());
-        if !request.idle_only || !supported(&request.source) || request.source != kind
-            || recorded != request.from_profile || profile_name == recorded
+        let recorded = record
+            .as_ref()
+            .map_or(coordinator.profile.as_str(), |t| t.profile.as_str());
+        if !request.idle_only
+            || !supported(&request.source)
+            || request.source != kind
+            || recorded != request.from_profile
+            || profile_name == recorded
         {
-            bail!("profile_changed: expected a different idle profile from the recorded source on the same harness");
+            bail!(
+                "profile_changed: expected a different idle profile from the recorded source on the same harness"
+            );
         }
     } else if !supported(&kind) || !supported(&request.source) || kind == request.source {
         bail!("choose a different Claude, Codex or OpenCode profile");
@@ -300,8 +307,25 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
         })?;
         crate::settings::set(ctx, slug, "coordinator_profile", &profile_name)?;
     }
-    matches_composer(&herdr, &replacement)
-        .context("replacement started; handoff needs manual delivery")?;
+    // A freshly started agent needs seconds to paint its composer; a cold
+    // TUI is not ready the instant agent_start returns. Poll the pane's
+    // agent until the composer is visible and empty, then deliver.
+    let mut last = matches_composer(&herdr, &replacement);
+    let composer_deadline = Instant::now() + Duration::from_secs(20);
+    while last.is_err() && Instant::now() < composer_deadline {
+        std::thread::sleep(Duration::from_millis(250));
+        let current = herdr
+            .agent_list()?
+            .into_iter()
+            .find(|agent| agent.pane_id == pane);
+        last = match &current {
+            Some(agent) => matches_composer(&herdr, agent),
+            None => Err(anyhow::anyhow!(
+                "the replacement agent is no longer in the pane"
+            )),
+        };
+    }
+    last.context("replacement started; handoff needs manual delivery")?;
     herdr
         .agent_prompt_confirmed(pane, &request.handoff)
         .map_err(|e| {
