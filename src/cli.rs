@@ -310,6 +310,12 @@ enum InboxCommand {
 
 #[derive(Subcommand)]
 enum CoordinatorCommand {
+    /// Replace an idle agent in its existing pane and deliver a handoff from stdin
+    SwitchProvider {
+        slug: String,
+        #[command(flatten)]
+        target: crate::provider_switch::Target,
+    },
     /// Send a sentence to the project's coordinator (the popup's task keys use this)
     Prompt {
         slug: String,
@@ -321,6 +327,13 @@ enum CoordinatorCommand {
 
 #[derive(Subcommand)]
 enum ThreadCommand {
+    /// Replace an idle agent in its existing pane and deliver a handoff from stdin
+    SwitchProvider {
+        slug: String,
+        id: String,
+        #[command(flatten)]
+        target: crate::provider_switch::Target,
+    },
     /// Start a thread: a worktree workspace for --repo, else a tab in the project workspace
     Start {
         slug: String,
@@ -686,6 +699,10 @@ pub fn run() -> Result<()> {
             },
         ),
         Command::Coordinator { command } => match command {
+            CoordinatorCommand::SwitchProvider { slug, target } => {
+                let handoff = read_text("-")?;
+                crate::provider_switch::run(&ctx, &slug, None, &target.with_handoff(handoff))
+            }
             CoordinatorCommand::Prompt { slug, text_file } => {
                 let text = read_text(&text_file)?;
                 coordinator::prompt(&ctx, &slug, &text)
@@ -705,6 +722,10 @@ pub fn run() -> Result<()> {
             }
         },
         Command::Thread { command } => match command {
+            ThreadCommand::SwitchProvider { slug, id, target } => {
+                let handoff = read_text("-")?;
+                crate::provider_switch::run(&ctx, &slug, Some(&id), &target.with_handoff(handoff))
+            }
             ThreadCommand::Start { slug, title, repo, mut machine, mut profile, kind, base, task_file, from_task } => {
                 let mut task = read_text(&task_file)?;
                 if let Some(from) = from_task {
