@@ -38,6 +38,10 @@ pub fn claude_screen(draft: Option<&str>) -> String {
 
 impl World {
     pub fn new() -> World {
+        Self::with_worker_offline(false)
+    }
+
+    fn with_worker_offline(worker_offline: bool) -> World {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("root");
         let env = Env::for_test(home.path(), &[]);
@@ -63,7 +67,12 @@ impl World {
         let panes = world.panes.clone();
         world.runner.on_fn(
             |cmd| cmd.display().contains("pane list"),
-            move |_| Ok(ok(&format!(r#"{{"result":{{"panes":{}}}}}"#, panes.borrow()))),
+            move |cmd| {
+                if worker_offline && cmd.display().contains("--machine w1") {
+                    return Ok(fail(255, "offline"));
+                }
+                Ok(ok(&format!(r#"{{"result":{{"panes":{}}}}}"#, panes.borrow())))
+            },
         );
         world.runner.on("report-metadata", ok(r#"{"result":{}}"#));
         world
@@ -185,6 +194,7 @@ fn thread_start_returns_without_an_agent_and_the_ticker_launches_then_prompts() 
             title: "Fix $(it)".into(),
             repo: Some(repo.to_string_lossy().into_owned()),
             machine: None,
+            explicit_machine: false, credentials: Default::default(), fleet_config: None,
             profile: Some("opus".into()),
             kind: None,
             base: None,
@@ -582,7 +592,7 @@ fn thread_start_is_refused_when_paused() {
     let world = World::new();
     let project = world.project("demo", "a.sock");
     project.set_status(project::Status::Paused).unwrap();
-    let args = StartArgs { title: "x".into(), repo: None, machine: None, profile: None, kind: None, base: None, task: "t".into() };
+    let args = StartArgs { title: "x".into(), repo: None, machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: None, base: None, task: "t".into() };
     let error = threads::start(&world.ctx(), "demo", args).unwrap_err().to_string();
     assert!(error.contains("paused"), "{error}");
     assert!(thread::list(&project).is_empty());
@@ -606,7 +616,7 @@ fn thread_start_and_open_refuse_profiles_off_the_allow_list() {
     let project = world.project("demo", "a.sock");
     write_profiles(&world, PROFILES);
     for bad in ["deep", "codex", "nope"] {
-        let args = StartArgs { title: "x".into(), repo: None, machine: None, profile: Some(bad.into()), kind: Some(Kind::Tab), base: None, task: "t".into() };
+        let args = StartArgs { title: "x".into(), repo: None, machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: Some(bad.into()), kind: Some(Kind::Tab), base: None, task: "t".into() };
         let error = threads::start(&world.ctx(), "demo", args).unwrap_err().to_string();
         assert!(error.contains("not allowed for threads") || error.contains("no profile `nope`"), "{error}");
         let options = coordinator::OpenOptions { session: Default::default(), rebind: false, profile: Some(bad.into()), new: true, here: false };
@@ -1802,7 +1812,7 @@ fn a_remote_thread_blocked_at_a_poll_is_waiting_on_you_at_once() {
 fn a_remote_thread_without_a_repo_is_refused() {
     let world = World::new();
     world.project("demo", "a.sock");
-    let args = StartArgs { title: "x".into(), repo: None, machine: Some("box".into()), profile: None, kind: None, base: None, task: "t".into() };
+    let args = StartArgs { title: "x".into(), repo: None, machine: Some("box".into()), explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: None, base: None, task: "t".into() };
     assert!(threads::start(&world.ctx(), "demo", args).unwrap_err().to_string().contains("needs --repo"));
 }
 
@@ -1985,7 +1995,7 @@ fn a_tab_thread_with_a_repo_gets_its_brief_seconds_after_its_agent_is_ready() {
     world.runner.on("agent prompt", ok(r#"{"result":{}}"#));
     *world.panes.borrow_mut() = format!("[{}]", world.coordinator_pane(&project));
     let ctx = world.ctx();
-    let args = StartArgs { title: "Clean up".into(), repo: Some(repo.to_string_lossy().into_owned()), machine: None, profile: None, kind: Some(Kind::Tab), base: None, task: "Tidy.".into() };
+    let args = StartArgs { title: "Clean up".into(), repo: Some(repo.to_string_lossy().into_owned()), machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: Some(Kind::Tab), base: None, task: "Tidy.".into() };
     let t = threads::start(&ctx, "demo", args).unwrap();
     assert_eq!((t.kind, t.cwd.as_str(), t.prompt_pending), (Kind::Tab, cwd.as_str(), true));
 
@@ -2041,7 +2051,7 @@ fn a_tab_thread_gets_a_brief_with_the_project_header_and_prompts_are_recorded() 
     // Delegated from TASKS.md: the task's notes reach the brief.
     std::fs::write(project.dir().join("TASKS.md"), "# Tasks\n\n## Backlog\n- [ ] Research (agent)\n  Start with the 2025 papers.\n").unwrap();
     let task = crate::tasks::delegated(&crate::tasks::read(&project.dir()), "Research", "Look into it.").unwrap();
-    let t = threads::start(&ctx, "demo", StartArgs { title: "Research".into(), repo: None, machine: None, profile: None, kind: Some(Kind::Tab), base: None, task }).unwrap();
+    let t = threads::start(&ctx, "demo", StartArgs { title: "Research".into(), repo: None, machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: Some(Kind::Tab), base: None, task }).unwrap();
     assert_eq!(t.kind, Kind::Tab);
     let brief = std::fs::read_to_string(Path::new(&t.thread_dir).join("brief.md")).unwrap();
     assert!(brief.contains("Look into it.\n\n## Notes from the task list\n\nStart with the 2025 papers."), "{brief}");
@@ -2276,7 +2286,7 @@ fn a_tab_thread_of_a_coordinator_running_in_another_workspace_opens_the_project_
     h.open(true, false).unwrap();
     let folder = h.project.dir().join("threads/t-0001");
     h.world.runner.on("pane get", ok(r#"{"result":{"pane":{"cwd":""}}}"#));
-    let args = |title: &str| StartArgs { title: title.into(), repo: None, machine: None, profile: None, kind: Some(Kind::Tab), base: None, task: "Look.".into() };
+    let args = |title: &str| StartArgs { title: title.into(), repo: None, machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: Some(Kind::Tab), base: None, task: "Look.".into() };
     let t = threads::start(&h.world.ctx(), "demo", args("Research")).unwrap();
     let calls = h.world.runner.calls.borrow();
     let create = calls.iter().filter(|c| c.display().contains("workspace create")).last().unwrap();
@@ -2903,7 +2913,7 @@ fn a_coordinator_renames_its_own_project_and_reopens_in_the_new_folder() {
     assert!(old.is_dir());
     let pending = crate::rename::pending(&world.root, "scratch").unwrap();
     assert!(pending.reopen && pending.to == "home");
-    let start = threads::start(&ctx, "scratch", StartArgs { title: "x".into(), repo: None, machine: None, profile: None, kind: None, base: None, task: "y".into() });
+    let start = threads::start(&ctx, "scratch", StartArgs { title: "x".into(), repo: None, machine: None, explicit_machine: false, credentials: Default::default(), fleet_config: None, profile: None, kind: None, base: None, task: "y".into() });
     assert!(start.unwrap_err().to_string().contains("being renamed"));
 
     // While it works (finishing its reply), nothing happens.
@@ -3027,6 +3037,97 @@ fn coordinator_prompt_reaches_its_own_project_s_coordinator_not_one_whose_shell_
         })
         .collect();
     assert_eq!(sent, [("wH:p1".to_string(), "Merge the open PRs.".to_string()), ("wW:p1".to_string(), "Status?".to_string())]);
+}
+
+#[test]
+fn credential_placement_runs_through_thread_start() {
+    for case in ["worker", "offline", "full", "profile", "excluded", "trading", "keywords", "publish", "default", "required", "explicit", "machine-id", "inherited", "home", "frozen"] {
+        let w = World::with_worker_offline(case == "offline");
+        let p = w.project("demo", "a.sock");
+        let repo = w.home.path().join("example");
+        let wt = w.home.path().join("worktree");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&wt).unwrap();
+        std::fs::write(p.project_md(), format!("+++\nname = 'Demo'\nthread_profile = 'qwen-local'\n[[repos]]\npath = '{}'\n+++\nHome-only fixture instructions.\n", repo.display())).unwrap();
+        let ctx = w.ctx();
+        std::fs::create_dir_all(&ctx.config_dir).unwrap();
+        std::fs::write(ctx.config_dir.join("config.toml"), "[profiles.qwen-local]\nagent = 'opencode'\n").unwrap();
+        let swarm = if case == "excluded" { "[swarm]\nexcluded_projects = ['demo']\n" } else { "" };
+        let trading = if case == "trading" { "[projects.demo]\ntrading_keys = true\n" } else { "" };
+        let fleet = format!("{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\ndemo = '/worker/example'\n{trading}");
+        std::fs::write(ctx.config_dir.join("fleet.toml"), fleet).unwrap();
+        if matches!(case, "full" | "explicit" | "machine-id") {
+            let other = w.project("other", "a.sock");
+            w.thread(&other, &wt, |t| t.machine = "w1".into());
+        }
+        if case == "frozen" {
+            p.set_status(project::Status::Paused).unwrap();
+        }
+
+        w.runner.on("machine list --json", ok(r#"[{"id":"test-uuid","label":"w1","target":"test-worker"}]"#));
+        w.runner.on("profile resolve", if case == "profile" { fail(1, "no such profile") } else { ok(r#"{"name":"qwen-local","agent":"opencode"}"#) });
+        w.runner.on("command -v opencode", ok(""));
+        w.runner.on("symbolic-ref", ok("refs/remotes/origin/main\n"));
+        w.runner.on("rev-parse --verify", ok("1111111111111111111111111111111111111111\n"));
+        w.runner.on("rev-parse --show-toplevel", ok(repo.to_str().unwrap()));
+        w.runner.on("remote get-url origin", ok("git@example.invalid:app.git"));
+        w.runner.on("fetch", ok(""));
+        w.runner.on("log --full-history", ok(if case == "publish" { "secret/.env\0" } else { "README.md\0" }));
+        w.runner.on("push", ok(""));
+        w.runner.on("git config --get core.bare", ok(""));
+        w.runner.on("cat >", ok(""));
+        w.runner.on("worktree create", ok(&format!(
+            r#"{{"result":{{"root_pane":{{"workspace_id":"w2","tab_id":"w2:t1","pane_id":"w2:p1","cwd":"{wt}"}},"worktree":{{"path":"{wt}"}}}}}}"#,
+            wt = wt.display(),
+        )));
+        let credentials = match case {
+            "default" => crate::thread::Credentials::Maybe,
+            "required" => crate::thread::Credentials::Required,
+            _ => crate::thread::Credentials::None,
+        };
+        let worker = matches!(case, "worker" | "explicit" | "machine-id");
+        let result = threads::start(&ctx, "demo", StartArgs {
+            title: "Check tests".into(),
+            repo: Some(if matches!(case, "explicit" | "machine-id" | "inherited") { "/worker/example".into() } else { repo.to_string_lossy().into_owned() }),
+            machine: match case { "explicit" | "inherited" => Some("w1".into()), "machine-id" => Some("test-uuid".into()), "home" => Some("home".into()), _ => None },
+            explicit_machine: matches!(case, "explicit" | "machine-id" | "home"),
+            credentials,
+            fleet_config: None,
+            profile: None,
+            kind: None,
+            base: None,
+            task: if matches!(case, "keywords" | "explicit" | "machine-id" | "inherited") { "Document mainnet terminology".into() } else { "Run tests".into() },
+        });
+        if case == "frozen" {
+            assert!(result.unwrap_err().to_string().contains("paused"));
+            continue;
+        }
+        let record = result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+        assert_eq!(record.credentials, credentials, "{case}");
+        assert_eq!(record.machine, if worker { "w1" } else { "" }, "{case}");
+        assert_eq!(w.runner.count(" push "), usize::from(worker), "{case}");
+        let reason = match case {
+            "offline" => "unreachable",
+            "full" => "no free slots (1/1)",
+            "profile" => "profile qwen-local is unavailable",
+            "excluded" => "excluded",
+            "trading" => "trading-key",
+            "keywords" | "inherited" => "mentions \"mainnet\"",
+            "publish" => "blocked paths: \"secret/.env\"",
+            _ => "",
+        };
+        assert!(record.placement_reason.contains(reason), "{case}: {}", record.placement_reason);
+        if reason.is_empty() {
+            assert!(record.placement_reason.is_empty(), "{case}: {}", record.placement_reason);
+        }
+        if worker {
+            assert_eq!(record.base, "1111111111111111111111111111111111111111");
+            let calls = w.runner.calls.borrow();
+            let brief = calls.iter().find(|call| call.display().contains("cat >")).unwrap().stdin.as_deref().unwrap();
+            assert!(brief.contains(if matches!(case, "explicit" | "machine-id") { "Document mainnet terminology" } else { "Run tests" }));
+            assert!(!brief.contains("Home-only fixture instructions."));
+        }
+    }
 }
 
 // A switch may race with new work, change a reused pane, or submit the

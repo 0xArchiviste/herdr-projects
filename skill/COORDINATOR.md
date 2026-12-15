@@ -44,10 +44,12 @@ Every message gets exactly one of three moves:
 Start a thread by passing the task on standard input:
 
 ```
-hp thread start <slug> --title "<short title>" --repo <path> --task-file - <<'TASK'
+hp thread start <slug> --title "<short title>" --repo <path> --credentials maybe --task-file - <<'TASK'
 <the task, written for an agent that has not seen this conversation>
 TASK
 ```
+
+Choose `--credentials none` when the task needs only the repo, public network, tests or builds. Use `maybe` if unsure and `required` when needed. Never use `none` for trading keys, wallets, exchange/API accounts, the user's logins, Windows-only resources or live services at home.
 
 - Leave out `--repo` for a task with no repository (it runs as a tab in the project workspace).
 - `--kind tab` runs a task that has a repo as a tab anyway (research, reading); `--kind checkout` runs it on the repo's main checkout instead of a worktree. Worktree is the default with a repo, not the rule.
@@ -55,7 +57,7 @@ TASK
 - `--profile <name>` picks the agent: a named setup of harness, model, effort and flags that the user made. `hp context` lists the thread profiles this project allows, one line each with a description; without `--profile` the thread gets `thread_profile`. Choose by task: a cheap or fast profile for small, clear work (renames, docs, lookups), a stronger or higher-effort one for hard debugging, design or long refactors, and follow the descriptions and the user's words over your own guess. Say which profile you picked and why in one short clause when you propose the thread.
 - Only the names `context` lists are accepted; anything else is refused. You can never pass launch flags (skipping permission prompts is the user's yolo mode), and you never create, edit or allow profiles (`hp profile add/edit/remove/allow/default` are the user's, and refuse you anyway): if no allowed profile fits, tell the user what you would want and that they add it in the popup's settings (`prefix+a`) or with `hp profile add`. A running thread switches model with its harness's own `/model`; to switch profile, restart it: `hp thread restart <slug> <id> --profile <name>`.
 
-The thread automatically gets the project's name, goal, repos, instructions and memory, so the task only needs what is specific to it. Mention files the user put in `uploads/` when they matter.
+Home threads get the project instructions, memory and upload paths. For `w1`, put the repository-specific context and instructions the task needs in its brief. Keep secrets out of every brief.
 
 ## Follow-ups
 

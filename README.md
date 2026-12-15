@@ -112,6 +112,49 @@ It runs the `herdr-projects` binary every turn, so you'll want to allow-list it 
 
 No. A project is a folder on your machine, the plugin talks to your local Herdr session, and remote threads use your own SSH machines. Your agent CLI still uses its own service as usual.
 
+### Credential-aware worker placement
+
+Use `thread start --credentials none --repo <home-checkout>` for repo-only
+tasks. `maybe` (the default) and `required` keep new work at home unless a
+machine is selected. Use `--machine home` to force home. `--machine w1`
+requests the worker explicitly and bypasses automatic slot and keyword
+checks. Projects with `trading_keys = true` or `offload = "never"` in fleet
+policy stay at home.
+
+Add the worker's checkout and optional limits to
+`~/.config/herdr-projects/fleet.toml` (or pass `--fleet-config`):
+
+```toml
+[swarm]
+excluded_projects = ["project-that-stays-home"]
+
+[swarm.workers.w1]
+slots = 4
+
+[swarm.workers.w1.repos]
+example = "/home/worker/swarm/repos/example"
+
+[projects.production-example]
+offload = "never"
+```
+
+Register `w1` in Herdr. The listed home repo and worker checkout must have
+matching directory names. Keep a full clone and a configured `origin/HEAD`
+at home. Automatic placement requires the same profile name and harness
+on both machines. Claude and Codex must be signed in locally on the worker.
+Starting and open threads reserve slots, including open review threads.
+Paused and archived projects cannot start threads.
+
+The publisher sends the audited Git commit and its history only. A
+matching path such as `.env*`, `*.key`, `*credentials*` or `id_*` blocks
+the whole transfer and lists the affected paths, including removed files
+in history. It never copies untracked files or the home Git configuration.
+Use a clean repo and a brief free of secrets. A path filter cannot
+identify arbitrary secrets embedded in source or prose. Worker briefs
+carry the task and worker paths without the home project's memory,
+instructions or uploads.
+
+
 ### Will it touch my branches or worktrees on its own?
 
 Only to clean up after a thread is resolved, which happens when you resolve it, when its pull request is merged, or after `auto_resolve_days` idle. Then it removes the thread's worktree (never with force, so uncommitted changes keep it) and, only if the pull request is merged, the local branch. The thread's report and files are copied home first and always kept. It never merges or pushes itself: a merge happens when you send a thread its own "Merge the PR" line and the thread does it with its own tools.

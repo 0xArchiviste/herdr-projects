@@ -51,6 +51,25 @@ impl Kind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Credentials {
+    None,
+    #[default]
+    Maybe,
+    Required,
+}
+
+impl std::fmt::Display for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "none",
+            Self::Maybe => "maybe",
+            Self::Required => "required",
+        })
+    }
+}
+
 /// `threads/<id>.toml`. An empty string means "not set". Paths are stored as
 /// they are on the thread's own machine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -83,6 +102,9 @@ pub struct Thread {
     pub branch: String,
     pub base: String,
     pub machine: String,
+    pub credentials: Credentials,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub placement_reason: String,
     pub worktree_path: String,
     pub thread_dir: String,
     pub workspace_id: String,
@@ -419,6 +441,25 @@ pub fn compose_brief(input: &BriefInput) -> String {
 /// Reads the project's instructions and memory and composes the brief.
 pub fn brief_for(project: &Project, thread: &Thread, task: &str, restart: bool) -> Result<String> {
     let (settings, instructions) = project.read_project_md()?;
+    if thread.machine == crate::swarm::WORKER {
+        let repo = project::Repo { path: thread.repo.clone(), machine: None };
+        return Ok(compose_brief(&BriefInput {
+            project_name: &project.slug,
+            slug: &project.slug,
+            goal: "",
+            repos: &[repo],
+            uploads_path: "(unavailable on the worker)",
+            remote: true,
+            instructions: "Use the worker checkout and the task below. Ask the coordinator for missing context.",
+            memory_index: "",
+            memory_files: &[],
+            task,
+            restart,
+            report_path: &thread.report_path(),
+            library_path: &thread.library_path(),
+            report_prefix: "",
+        }));
+    }
     let project_name = project::display_name(&settings.name, &project.slug);
     let uploads = project.dir().join("uploads").to_string_lossy().into_owned();
     let prefix = if thread.is_remote() { String::new() } else { crate::coordinator::current_prefix(&project.root).unwrap_or_default() };

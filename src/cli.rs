@@ -343,6 +343,12 @@ enum ThreadCommand {
         repo: Option<String>,
         #[arg(long, value_name = "LABEL")]
         machine: Option<String>,
+        /// Whether the task might use credentials
+        #[arg(long, value_enum, default_value = "maybe")]
+        credentials: crate::thread::Credentials,
+        /// Swarm policy file (default: fleet.toml in the config directory)
+        #[arg(long, value_name = "FILE")]
+        fleet_config: Option<std::path::PathBuf>,
         /// The agent's profile (harness, model, effort, flags), one the project allows (default: thread_profile in PROJECT.md); `context` lists them
         #[arg(long, alias = "agent", value_name = "NAME")]
         profile: Option<String>,
@@ -726,7 +732,8 @@ pub fn run() -> Result<()> {
                 let handoff = read_text("-")?;
                 crate::provider_switch::run(&ctx, &slug, Some(&id), &target.with_handoff(handoff))
             }
-            ThreadCommand::Start { slug, title, repo, mut machine, mut profile, kind, base, task_file, from_task } => {
+            ThreadCommand::Start { slug, title, repo, mut machine, mut profile, credentials, fleet_config, kind, base, task_file, from_task } => {
+                let explicit_machine = machine.is_some();
                 let mut task = read_text(&task_file)?;
                 if let Some(from) = from_task {
                     // The task's owner picks the profile and machine.
@@ -737,12 +744,15 @@ pub fn run() -> Result<()> {
                     if found.owner.is_person(|p| config.get(p).is_some()) {
                         bail!("\"{}\" belongs to {}, a person; people's tasks are never delegated. Change its owner in TASKS.md first if the user asks", found.title, found.owner);
                     }
-                    (profile, machine) = crate::tasks::launch_for(&found, profile, machine)?;
+                    let task_machine = if explicit_machine { None } else { machine.clone() };
+                    let (task_profile, task_machine) = crate::tasks::launch_for(&found, profile, task_machine)?;
+                    profile = task_profile;
+                    machine = machine.or(task_machine);
                     task = crate::tasks::delegated(&tasks_md, &from, &task)?;
                 }
                 let kind = kind.as_deref().map(crate::thread::Kind::parse).transpose()?;
-                let thread = threads::start(&ctx, &slug, StartArgs { title, repo, machine, profile, kind, base, task })?;
-                println!("{}", serde_json::json!({ "id": thread.id, "kind": thread.kind, "profile": thread.profile, "agent": thread.agent, "branch": thread.branch, "pane_id": thread.pane_id }));
+                let thread = threads::start(&ctx, &slug, StartArgs { title, repo, machine, explicit_machine, credentials, fleet_config, profile, kind, base, task })?;
+                println!("{}", serde_json::json!({ "id": thread.id, "kind": thread.kind, "profile": thread.profile, "agent": thread.agent, "branch": thread.branch, "pane_id": thread.pane_id, "machine": thread.machine, "credentials": thread.credentials, "placement_reason": thread.placement_reason }));
                 Ok(())
             }
             ThreadCommand::Restart { slug, id, profile } => {
