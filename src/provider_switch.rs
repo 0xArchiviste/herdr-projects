@@ -250,7 +250,9 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     } else {
         herdr.agent_prompt(pane, "/exit")?;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Agents can take seconds to wind down: Claude Code runs hooks on exit
+    // and a busy harness can finish one turn before honoring /exit.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if herdr.agent_list()?.iter().all(|a| a.pane_id != pane)
             && herdr.pane_idle_shell(pane)
@@ -326,14 +328,36 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
         };
     }
     last.context("replacement started; handoff needs manual delivery")?;
-    herdr
-        .agent_prompt_confirmed(pane, &request.handoff)
-        .map_err(|e| {
-            anyhow::anyhow!(
+    if let Err(e) = herdr.agent_prompt_confirmed(pane, &request.handoff) {
+        // The prompt wait can expire while a freshly painted agent is still
+        // submitting a large handoff. Confirm by observation instead: the
+        // handoff is delivered once the pane's composer is empty again or
+        // the agent has started working.
+        let mut delivered = false;
+        let send_deadline = Instant::now() + Duration::from_secs(25);
+        while !delivered {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(agent) = herdr
+                .agent_list()?
+                .into_iter()
+                .find(|agent| agent.pane_id == pane)
+            {
+                let screen = herdr.agent_screen(&pane)?;
+                let empty = crate::prompt_box::check(&agent.agent, &screen)
+                    == crate::prompt_box::Draft::Empty;
+                delivered = empty || agent.agent_status == "working";
+            }
+            if delivered || Instant::now() >= send_deadline {
+                break;
+            }
+        }
+        if !delivered {
+            bail!(
                 "replacement started; handoff delivery unconfirmed ({})",
                 e.code
-            )
-        })?;
+            );
+        }
+    }
     println!("switched {slug} to {profile_name} in {pane}");
     Ok(())
 }
