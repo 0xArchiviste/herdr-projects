@@ -394,6 +394,7 @@ pub fn brief_pass(ctx: &Ctx, log: &Log) -> bool {
                 t.status == thread::Status::Open
                     && t.prompt_pending
                     && !t.brief_stuck
+                    && t.launch_pending.is_empty()
                     && t.launch_attempts > 0
             })
             .filter(|t| {
@@ -733,13 +734,13 @@ struct Pass {
 }
 
 fn thread_pass(
+    ctx: &Ctx,
     project: &Project,
     herdr: &Herdr,
-    socket: &str,
     threads: &[thread::Thread],
     agents: &[Agent],
     panes: &[Pane],
-    hashes: Option<&std::collections::BTreeMap<String, String>>,
+    remote: Option<(&str, &std::collections::BTreeMap<String, String>)>,
 ) -> Result<Pass> {
     let slug = &project.slug;
     let now = jiff::Timestamp::now();
@@ -759,7 +760,34 @@ fn thread_pass(
             }
             continue;
         }
-        let mut live = thread::live_with_report(t, agents, panes, now, &project.root, socket);
+        let mut live =
+            thread::live_with_report(t, agents, panes, now, &project.root, herdr.socket());
+        let agent = agents.iter().find(|a| thread::agent_matches(t, a));
+        if let Some(agent) = agent.filter(|agent| agent.agent == "codex") {
+            let shared_cwd = agents.iter().any(|other| {
+                other.pane_id != agent.pane_id && other.agent == "codex" && other.cwd == agent.cwd
+            });
+            observe_codex(
+                ctx,
+                project,
+                herdr,
+                t,
+                (agent.session_id(), shared_cwd),
+                remote.map(|(target, _)| target),
+                now,
+            )?;
+        }
+        let t = if !t.launch_pending.is_empty()
+            && agent.is_some_and(|agent| {
+                agent.ready_for_brief(&t.agent) || agent.agent_status == "working"
+            }) {
+            &thread::update(project, &t.id, |t| {
+                t.launch_pending.clear();
+                t.launch_attempts += 1;
+            })?
+        } else {
+            t
+        };
         // Herdr's native resume starts our agent again without its name.
         if let Some(agent) = agents.iter().find(|a| thread::needs_rename(t, a))
             && let Err(error) = herdr.agent_rename(&agent.pane_id, &t.agent_name)
@@ -803,8 +831,9 @@ fn thread_pass(
         let mut delivered = false;
         if t.prompt_pending
             && !t.brief_stuck
+            && t.launch_pending.is_empty()
             && !hold_brief
-            && let Some(agent) = agents.iter().find(|a| thread::agent_matches(t, a))
+            && let Some(agent) = agent
         {
             match crate::brief::deliver(project, herdr, t, agent, crate::brief::Sender::Ticker) {
                 Ok(outcome) => delivered = outcome == crate::brief::Outcome::Delivered,
@@ -819,8 +848,8 @@ fn thread_pass(
         // A report written this tick counts for the group at once; the copy
         // home follows. Otherwise a finished thread would show as Idle for one
         // tick before it shows as Ready for review.
-        let fresh_hash = match hashes {
-            Some(hashes) => hashes.get(&t.id).cloned(),
+        let fresh_hash = match remote {
+            Some((_, hashes)) => hashes.get(&t.id).cloned(),
             None => thread::local_report_hash(t),
         };
         let report_hash = fresh_hash.unwrap_or_else(|| t.report_hash.clone());
@@ -891,8 +920,127 @@ fn thread_pass(
     Ok(pass)
 }
 
+fn launch_item(project: &Project, t: &thread::Thread, event: &str, message: &str) -> Result<()> {
+    inbox::write(
+        project,
+        "thread-state",
+        &t.id,
+        event,
+        &format!("{}: {message}", t.id),
+        "",
+    )?;
+    Ok(())
+}
+
+fn fail_launch(project: &Project, t: &thread::Thread, message: &str) -> Result<()> {
+    thread::update(project, &t.id, |t| {
+        t.status = thread::Status::Failed;
+        t.launch_pending.clear();
+        t.error = message.into();
+    })?;
+    launch_item(
+        project,
+        t,
+        "not launched",
+        &format!("not launched: {message}"),
+    )
+}
+
+fn observe_codex(
+    ctx: &Ctx,
+    project: &Project,
+    herdr: &Herdr,
+    t: &thread::Thread,
+    session: (&str, bool),
+    target: Option<&str>,
+    now: jiff::Timestamp,
+) -> Result<()> {
+    let verify_model = !t.expected_model.is_empty() && t.observed_model.is_empty();
+    let (native, shared_cwd) = session;
+    let known = if native.is_empty() {
+        &t.agent_session
+    } else {
+        native
+    };
+    if !verify_model && !known.is_empty() && known == t.agent_session {
+        return Ok(());
+    }
+
+    let cwd = Path::new(&t.cwd);
+    let footer = (verify_model && target.is_none())
+        .then(|| herdr.agent_read(&t.pane_id, None).ok())
+        .flatten()
+        .and_then(|screen| crate::launch_checks::codex_footer(&screen, cwd, &ctx.env.home));
+    let read_model = verify_model && footer.is_none();
+    // Two TUIs in one checkout can each have written the newest rollout at
+    // different moments. Only their native ids can disambiguate that lookup.
+    let rollout = if (!known.is_empty() || !shared_cwd) && (known.is_empty() || read_model) {
+        if let Some(target) = target {
+            let model = if read_model { &t.expected_model } else { "" };
+            crate::launch_checks::worker_check(
+                ctx,
+                target,
+                &[
+                    "codex",
+                    &t.cwd,
+                    "--model",
+                    model,
+                    "--session",
+                    known,
+                    "--since",
+                    &t.launched_at,
+                ],
+            )
+            .ok()
+            .and_then(|out| serde_json::from_str(&out).ok())
+            .flatten()
+        } else {
+            crate::launch_checks::codex_rollout(ctx.env, cwd, known, &t.launched_at, read_model)
+        }
+    } else {
+        None
+    };
+    let rollout = rollout.unwrap_or_default();
+    let session = if known.is_empty() {
+        &rollout.session
+    } else {
+        known
+    };
+    let model = footer.unwrap_or(rollout.model);
+    let warning = if !model.is_empty() && model != t.expected_model {
+        Some(format!(
+            "Codex launched with model `{model}`; the profile requested `{}`",
+            t.expected_model
+        ))
+    } else if verify_model
+        && model.is_empty()
+        && !t.model_warning
+        && thread::seconds_since(&t.launched_at, now) >= thread::AGENT_START_GRACE_SECS
+    {
+        Some(format!(
+            "could not verify the requested Codex model `{}` from the footer or rollout",
+            t.expected_model
+        ))
+    } else {
+        None
+    };
+    if let Some(message) = &warning {
+        launch_item(project, t, "check launch model", message)?;
+    }
+    if session != t.agent_session || !model.is_empty() || warning.is_some() {
+        thread::update(project, &t.id, |t| {
+            t.agent_session = session.into();
+            if !model.is_empty() {
+                t.observed_model = model;
+            }
+            t.model_warning |= warning.is_some();
+        })?;
+    }
+    Ok(())
+}
+
 /// Launches pending threads whose pane is at a shell prompt. At most one
-/// `agent start` per machine per tick (`may_start`), and never a start and a
+/// `agent start` per machine per tick, and never a start and a
 /// prompt for the same pane in one tick: prompts only go to agents that were
 /// already listed before any start.
 fn launch_pass(
@@ -902,42 +1050,90 @@ fn launch_pass(
     threads: &[thread::Thread],
     agents: &[Agent],
     panes: &[Pane],
-    may_start: &mut bool,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let now = jiff::Timestamp::now();
+    let mut may_start = true;
     for t in threads {
         if t.status != thread::Status::Open || !t.prompt_pending {
             continue;
         }
         let live = thread::live_state(t, agents, panes, now);
+        let on = herdr.on_machine(&t.machine);
+        if !t.launch_pending.is_empty() {
+            if thread::seconds_since(&t.launched_at, now) >= thread::AGENT_START_GRACE_SECS {
+                let expiry = (|| -> Result<()> {
+                    let shell = live.agent_state.is_none()
+                        && live.pane_exists
+                        && on.pane_idle_shell(&t.pane_id);
+                    let mut cause = format!(
+                        "{}; agent did not become ready within {} seconds",
+                        t.launch_pending,
+                        thread::AGENT_START_GRACE_SECS
+                    );
+                    let failed = !shell || t.launch_attempts + 1 >= thread::MAX_LAUNCH_ATTEMPTS;
+                    if !shell {
+                        cause.push_str("; inspect the original pane before restarting");
+                    }
+                    thread::update(project, &t.id, |t| {
+                        t.launch_pending.clear();
+                        t.launch_attempts += 1;
+                        t.error = cause.clone();
+                        if failed {
+                            t.status = thread::Status::Failed;
+                        }
+                    })?;
+                    launch_item(
+                        project,
+                        t,
+                        if failed {
+                            "not launched"
+                        } else {
+                            "launch attempt expired"
+                        },
+                        &cause,
+                    )
+                })();
+                errors.extend(expiry.err());
+            }
+            continue;
+        }
         if live.agent_state.is_some() || !live.pane_exists {
             continue;
         }
         if t.launch_attempts >= thread::MAX_LAUNCH_ATTEMPTS {
-            let failed = thread::update(project, &t.id, |t| {
-                t.status = thread::Status::Failed;
-                t.error = format!(
-                    "no `{}` agent appeared in the pane after {} launch attempts",
+            let failed = fail_launch(
+                project,
+                t,
+                &format!(
+                    "no `{}` agent appeared in the pane after {} launch attempts. Last error: {}",
                     t.agent,
-                    thread::MAX_LAUNCH_ATTEMPTS
-                );
-            });
+                    thread::MAX_LAUNCH_ATTEMPTS,
+                    if t.error.is_empty() {
+                        "none recorded"
+                    } else {
+                        &t.error
+                    },
+                ),
+            );
             errors.extend(failed.err());
             continue;
         }
-        if !*may_start {
+        if !may_start {
             continue;
         }
-        *may_start = false;
         let launched = (|| -> Result<()> {
-            thread::update(project, &t.id, |t| {
-                t.launch_attempts += 1;
-                t.launched_at = project::now();
-            })?;
-            let safety = project.safety(&ctx.config_dir)?;
-            let config = crate::profiles::load(&ctx.config_dir)?;
-            let (settings, _) = project.read_project_md()?;
+            let launch_settings = (|| -> Result<_> {
+                Ok((
+                    project.safety(&ctx.config_dir)?,
+                    crate::profiles::load(&ctx.config_dir)?,
+                    project.read_project_md()?.0,
+                ))
+            })();
+            let (safety, config, settings) = match launch_settings {
+                Ok(settings) => settings,
+                Err(error) => return fail_launch(project, t, &format!("{error:#}")),
+            };
             let legacy =
                 crate::profiles::legacy_agent(&config, &settings, crate::profiles::Role::Thread);
             let (kind, mut args) = if t.profile.is_empty() {
@@ -977,20 +1173,7 @@ fn launch_pass(
                     &t.profile,
                     &project.slug,
                 ) {
-                    let message = format!("{error:#}");
-                    thread::update(project, &t.id, |t| {
-                        t.status = thread::Status::Failed;
-                        t.error = message.clone();
-                    })?;
-                    inbox::write(
-                        project,
-                        "thread-state",
-                        &t.id,
-                        "not launched",
-                        &format!("{}: not launched: {message}", t.id),
-                        "",
-                    )?;
-                    return Ok(());
+                    return fail_launch(project, t, &format!("{error:#}"));
                 }
                 (t.agent.clone(), t.profile_args.clone())
             } else {
@@ -1006,26 +1189,9 @@ fn launch_pass(
                 ) {
                     Ok(profile) => profile,
                     Err(error) => {
-                        let message = format!("{error:#}");
-                        thread::update(project, &t.id, |t| {
-                            t.status = thread::Status::Failed;
-                            t.error = message.clone();
-                        })?;
-                        inbox::write(
-                            project,
-                            "thread-state",
-                            &t.id,
-                            "not launched",
-                            &format!("{}: not launched: {message}", t.id),
-                            "",
-                        )?;
-                        return Ok(());
+                        return fail_launch(project, t, &format!("{error:#}"));
                     }
                 };
-                if profile.agent() != t.agent {
-                    let agent = profile.agent().to_string();
-                    thread::update(project, &t.id, |t| t.agent = agent)?;
-                }
                 (
                     profile.agent().to_string(),
                     crate::profiles::launch_args(&profile, &safety.thread_agent_args, &legacy),
@@ -1034,11 +1200,95 @@ fn launch_pass(
             if !t.is_remote() {
                 args = crate::profiles::expand_home(&args, &ctx.env.home);
             }
-            let args = safety.launch_args(&kind, &args);
-            herdr
-                .on_machine(&t.machine)
-                .agent_start(&t.agent_name, &kind, &t.pane_id, &args)?;
-            Ok(())
+            let mut args = safety.launch_args(&kind, &args);
+            let model = crate::launch_checks::requested_model(&kind, &args);
+            if kind == "opencode" && !model.is_empty() {
+                let checked = if t.is_remote() {
+                    crate::remote::ssh_target(
+                        ctx.runner,
+                        &ctx.env.herdr_bin(),
+                        &ctx.config_dir,
+                        &t.machine,
+                    )
+                    .and_then(|target| {
+                        crate::launch_checks::worker_check(
+                            ctx,
+                            &target,
+                            &["opencode", &t.cwd, "--model", &model],
+                        )
+                    })
+                    .map(|_| ())
+                } else {
+                    crate::launch_checks::check_opencode(ctx.env, Path::new(&t.cwd), &model)
+                };
+                if let Err(error) = checked {
+                    return fail_launch(
+                        project,
+                        t,
+                        &format!("OpenCode model check failed for `{model}`: {error:#}"),
+                    );
+                }
+            }
+            if t.agent == "codex"
+                && kind == "codex"
+                && let Some(resume) = crate::agents::resume_args(&kind, &t.agent_session)
+            {
+                args.extend(resume);
+            }
+            if !on.pane_idle_shell(&t.pane_id) {
+                return Ok(());
+            }
+            let mut claimed = false;
+            thread::update(project, &t.id, |record| {
+                if record.status == thread::Status::Open
+                    && record.prompt_pending
+                    && record.pane_id == t.pane_id
+                    && record.launch_pending.is_empty()
+                    && record.launched_at == t.launched_at
+                    && record.profile == t.profile
+                {
+                    if record.agent != kind {
+                        record.agent.clone_from(&kind);
+                        record.agent_session.clear();
+                    }
+                    record.launched_at = jiff::Timestamp::now().to_string();
+                    record.launch_pending =
+                        "start command dispatched; waiting for agent readiness".into();
+                    record.error.clear();
+                    record.expected_model = if kind == "codex" {
+                        model
+                    } else {
+                        String::new()
+                    };
+                    record.observed_model.clear();
+                    record.model_warning = false;
+                    claimed = true;
+                }
+            })?;
+            if !claimed {
+                return Ok(());
+            }
+            may_start = false;
+            match on.agent_start(&t.agent_name, &kind, &t.pane_id, &args) {
+                Err(error) if matches!(error.code.as_str(), "timeout" | "agent_not_ready") => {
+                    let message = error.to_string();
+                    thread::update(project, &t.id, |t| {
+                        t.launch_pending = message.clone();
+                        t.error = message.clone();
+                    })?;
+                    launch_item(project, t, "agent still starting", &message)
+                }
+                result => {
+                    thread::update(project, &t.id, |t| {
+                        t.launch_pending.clear();
+                        t.launch_attempts += 1;
+                        if let Err(error) = &result {
+                            t.error = error.to_string();
+                        }
+                    })?;
+                    result.map(|_| ()).map_err(Into::into)
+                }
+            }
         })();
         errors.extend(
             launched
@@ -1116,9 +1366,9 @@ fn tick_cheap(ctx: &Ctx, project: &Project, sessions: &mut Sessions) -> Result<O
     }
 
     let pass = thread_pass(
+        ctx,
         project,
         &herdr,
-        &record.socket,
         &open_threads(project, false),
         &agents,
         &panes,
@@ -1203,13 +1453,13 @@ fn remote_pass(
         crate::remote::report_hashes(ctx.runner, &target, &dirs).map_err(|e| format!("{e:#}"))?;
 
     let pass = thread_pass(
+        ctx,
         project,
         &remote,
-        "",
         threads,
         &agents,
         &panes,
-        Some(&hashes),
+        Some((&target, &hashes)),
     )
     .map_err(|e| format!("{e:#}"))?;
     errors.extend(pass.error);
@@ -1239,9 +1489,11 @@ fn remote_pass(
             }
         }
     }
-    launch_pass(
-        ctx, project, herdr, threads, &agents, &panes, &mut true, errors,
-    );
+    let current: Vec<_> = threads
+        .iter()
+        .filter_map(|t| thread::load(project, &t.id).ok())
+        .collect();
+    launch_pass(ctx, project, herdr, &current, &agents, &panes, errors);
     Ok(pass.transitions)
 }
 
@@ -1252,7 +1504,6 @@ fn tick_slow(ctx: &Ctx, project: &Project, seen: &Seen, memory: &mut Memory) -> 
     let mut copy_notes: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let herdr = Herdr::new(ctx.env.herdr_bin(), &seen.socket, ctx.runner);
     let now = jiff::Timestamp::now();
-    let mut may_start = true;
     let mut transitions = seen.transitions.clone();
 
     // Local threads: copy home when the report changed, then launches.
@@ -1286,7 +1537,6 @@ fn tick_slow(ctx: &Ctx, project: &Project, seen: &Seen, memory: &mut Memory) -> 
         &local,
         &seen.agents,
         &seen.panes,
-        &mut may_start,
         &mut errors,
     );
 

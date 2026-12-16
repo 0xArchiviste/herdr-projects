@@ -10,6 +10,7 @@ mod doctor;
 mod grouping;
 mod herdr;
 mod inbox;
+mod launch_checks;
 mod lifecycle;
 mod names;
 mod notify;

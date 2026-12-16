@@ -604,6 +604,10 @@ fn finish_placement(project: &Project, view: &SessionView, id: &str) -> Result<T
         t.prompt_pending = true;
         t.launch_attempts = 0;
         t.launched_at.clear();
+        t.launch_pending.clear();
+        t.expected_model.clear();
+        t.observed_model.clear();
+        t.model_warning = false;
         t.brief_attempts = 0;
         t.brief_claimed.clear();
         t.brief_seen.clear();
@@ -646,6 +650,9 @@ pub fn restart_plan(
         && thread::seconds_since(&thread.created, now) < thread::STARTING_TIMEOUT_SECS
     {
         bail!("{} is still starting", thread.id);
+    }
+    if thread.status == Status::Open && !thread.launch_pending.is_empty() {
+        bail!("{} is still starting in its existing pane", thread.id);
     }
     // (d)
     if live.agent_state.is_some() {
@@ -708,16 +715,10 @@ fn lists_for(view: &SessionView, record: &Thread) -> Result<(Vec<Agent>, Vec<Pan
 /// worktree or a new tab, with the same or another profile.
 pub fn restart(ctx: &Ctx, slug: &str, id: &str, profile: Option<&str>) -> Result<Thread> {
     let project = Project::load(&ctx.root, slug)?;
-    if let Some(name) = profile {
-        let machine = thread::load(&project, id)?.machine;
-        let profile = thread_profile(ctx, &project, &machine, Some(name))?;
-        // The profile carries the whole setup: old model flags no longer apply.
-        thread::update(&project, id, |t| {
-            profile.apply(t);
-            t.agent_args.clear();
-        })?;
-    }
     let record = thread::load(&project, id)?;
+    let profile = profile
+        .map(|name| thread_profile(ctx, &project, &record.machine, Some(name)))
+        .transpose()?;
     ticker::start(ctx)?;
     let view = require_session(ctx, &project)?;
     let (agents, panes) = lists_for(&view, &record)?;
@@ -749,7 +750,16 @@ pub fn restart(ctx: &Ctx, slug: &str, id: &str, profile: Option<&str>) -> Result
         }
     };
 
-    match restart_plan(&record, &live, branch_exists, now)? {
+    let plan = restart_plan(&record, &live, branch_exists, now)?;
+    if let Some(profile) = profile {
+        // An explicit profile starts a fresh session with the new setup.
+        thread::update(&project, id, |t| {
+            profile.apply(t);
+            t.agent_args.clear();
+            t.agent_session.clear();
+        })?;
+    }
+    match plan {
         RestartPlan::Create => return place_and_brief(ctx, &project, &view, id, true),
         RestartPlan::ReusePane => {}
         RestartPlan::Reopen => match record.kind {
@@ -1593,6 +1603,17 @@ fn row(t: &Thread, root: &Path, view: Option<&SessionView>, now: jiff::Timestamp
             thread: t.clone(),
             group: Group::Resolved,
             note: t.resolved_reason.clone(),
+        };
+    }
+    if t.status == Status::Open && !t.launch_pending.is_empty() {
+        return Row {
+            thread: t.clone(),
+            group: Group::Working,
+            note: if t.is_remote() {
+                format!("starting on {}", t.machine)
+            } else {
+                "starting".into()
+            },
         };
     }
     let Some(view) = view else {

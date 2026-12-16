@@ -297,6 +297,10 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             t.agent = kind.clone();
             t.agent_name = name.into();
             t.agent_args.clear();
+            t.agent_session = replacement.session_id().into();
+            t.expected_model.clear();
+            t.observed_model.clear();
+            t.model_warning = false;
             t.remote_profile = remote_args.is_some();
             t.profile_args = remote_args.unwrap_or_default();
         })?;

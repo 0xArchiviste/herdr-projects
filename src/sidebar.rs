@@ -63,6 +63,7 @@ pub fn state_line(group: Group, thread: &Thread, live: &Live, now: jiff::Timesta
         }
         Group::WaitingOnYou => percent,
         Group::ReadyForReview | Group::Landing => pr.or_else(|| Some("report".into())),
+        Group::Working if !thread.launch_pending.is_empty() => Some("starting".into()),
         Group::Working => match (&live.self_report, percent) {
             (_, Some(p)) if live.report_age_secs < QUIET_SECS => Some(p),
             _ => {
