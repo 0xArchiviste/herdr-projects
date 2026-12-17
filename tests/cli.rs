@@ -158,6 +158,7 @@ mod progress_hooks {
         coordinator: Value,
         codex_thread_id: Option<&'static str>,
         agent_reply: Option<Value>,
+        harness: &'static str,
     }
 
     impl Hooks {
@@ -186,6 +187,7 @@ mod progress_hooks {
                 coordinator,
                 codex_thread_id: Some("main"),
                 agent_reply: None,
+                harness: "codex",
             };
             fixture.save_coordinator();
             fixture
@@ -233,7 +235,7 @@ mod progress_hooks {
                     self.root.to_str().unwrap(),
                     "hook",
                     "--agent",
-                    "codex",
+                    self.harness,
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -343,6 +345,46 @@ mod progress_hooks {
         // A remote pane id must never grant ownership to a local pane.
         h.thread("remote-host");
         h.check_events("/managed.sock", false);
+    }
+
+    #[test]
+    fn opencode_hook_shares_session_reset_and_reminder_rules() {
+        let mut h = Hooks::new();
+        h.harness = "opencode";
+        h.pane["agent"] = "opencode".into();
+        h.coordinator["agent"] = "opencode".into();
+        h.save_coordinator();
+        let event =
+            |kind: &str, session: &str| json!({"hook_event_name":kind,"session_id":session});
+        let run = |kind, session| h.run("/managed.sock", event(kind, session)).stdout;
+        let start = run("SessionStart", "resumed");
+        let context = |out: &[u8]| {
+            serde_json::from_slice::<Value>(out).unwrap()["additionalContext"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(context(&start).contains("# Progress (herdr-projects)"));
+        assert!(run("PostToolUse", "resumed").is_empty());
+        let file = std::fs::read_dir(h.root.join(".progress"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(record["session_id"], "resumed");
+        assert_eq!(record["terminal_id"], "term-1");
+        record["reported_at"] = 1.into();
+        record["reminded_at"] = 1.into();
+        record["activity"] = "Waiting for you".into();
+        std::fs::write(&file, record.to_string()).unwrap();
+        assert!(run("PostToolUse", "child").is_empty());
+        assert!(context(&run("PostToolUse", "resumed")).contains("Progress check-in is due"));
+        assert!(context(&run("UserPromptSubmit", "resumed")).contains("Before task tools"));
+        let record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(record["reported_at"], 0);
+        assert_eq!(record["activity"], "");
     }
 
     #[test]
