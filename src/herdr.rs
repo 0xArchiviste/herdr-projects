@@ -98,6 +98,10 @@ impl<'a> Herdr<'a> {
         }
     }
 
+    pub fn socket(&self) -> &str {
+        self.socket.to_str().unwrap_or_default()
+    }
+
     /// `HERDR_SESSION` is removed so an inherited value can never compete with
     /// the socket this project recorded.
     pub fn cmd(&self, timeout: Duration) -> Cmd {

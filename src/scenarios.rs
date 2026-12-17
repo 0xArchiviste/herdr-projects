@@ -1,7 +1,7 @@
 //! Multi-step behaviour checked against the scripted fake runner: what the
 //! CLI and the ticker do together, without herdr, git or an agent.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,6 +14,8 @@ use crate::thread::{self, Kind, Status, Thread};
 use crate::threads::{self, ResolveArgs, StartArgs};
 use crate::ticker;
 
+const IDLE_SHELL: &str = r#"{"result":{"process_info":{"shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42}]}}}"#;
+
 pub struct World {
     pub home: tempfile::TempDir,
     pub env: Env,
@@ -24,6 +26,7 @@ pub struct World {
     pub panes: Rc<RefCell<String>>,
     /// The styled screen `agent read --format ansi` serves for every pane.
     pub screen: Rc<RefCell<String>>,
+    pub idle_shell: Rc<Cell<bool>>,
 }
 
 /// A Claude input box, empty (dim placeholder) or holding `draft`.
@@ -52,6 +55,7 @@ impl World {
             agents: Rc::new(RefCell::new("[]".into())),
             panes: Rc::new(RefCell::new("[]".into())),
             screen: Rc::new(RefCell::new(claude_screen(None))),
+            idle_shell: Rc::new(Cell::new(true)),
             home,
         };
         let screen = world.screen.clone();
@@ -84,6 +88,20 @@ impl World {
         );
         world.runner.on("report-metadata", ok(r#"{"result":{}}"#));
         world
+    }
+
+    fn allow_launches(&self) {
+        let idle_shell = self.idle_shell.clone();
+        self.runner.on_fn(
+            |cmd| cmd.display().contains("pane process-info"),
+            move |_| {
+                Ok(ok(if idle_shell.get() {
+                    IDLE_SHELL
+                } else {
+                    r#"{"result":{}}"#
+                }))
+            },
+        );
     }
 
     pub fn ctx(&self) -> Ctx<'_> {
@@ -191,9 +209,203 @@ fn socket_of(cmd: &Cmd) -> String {
         .unwrap_or_default()
 }
 
+fn launch_world(kind: &str, model: &str) -> (World, Project, Thread) {
+    let world = World::new();
+    world.allow_launches();
+    let project = world.project("demo", "a.sock");
+    let cwd = world.home.path().join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let t = world.thread(&project, &cwd, |t| {
+        t.prompt_pending = true;
+        t.agent = kind.into();
+        if !model.is_empty() {
+            t.agent_args = vec!["--model".into(), model.into()];
+        }
+    });
+    *world.panes.borrow_mut() = format!(
+        "[{},{}]",
+        world.coordinator_pane(&project),
+        pane_json("w2", "w2:t1", "w2:p1", &t.cwd),
+    );
+    (world, project, t)
+}
+
+#[test]
+fn a_launch_timeout_waits_for_the_original_agent_and_delivers_its_brief() {
+    let (world, project, t) = launch_world("claude", "");
+    world.runner.on(
+        "agent start",
+        fail(
+            1,
+            r#"{"error":{"code":"timeout","message":"timed out waiting for agent startup"}}"#,
+        ),
+    );
+    world.runner.on("agent prompt", ok(r#"{"result":{}}"#));
+    let ctx = world.ctx();
+    ticker::tick_project(&ctx, &project).unwrap();
+    world.idle_shell.set(false);
+    ticker::tick_project(&ctx, &project).unwrap();
+    let waiting = thread::load(&project, &t.id).unwrap();
+    assert_eq!(waiting.status, Status::Open);
+    assert_eq!(waiting.launch_attempts, 0);
+    assert!(
+        waiting
+            .launch_pending
+            .contains("timed out waiting for agent startup")
+    );
+    assert_eq!(waiting.state_line, "working · starting");
+    assert_eq!(world.runner.count("agent start"), 1);
+    assert_eq!(world.runner.count("agent prompt"), 0);
+    assert!(
+        inbox::unhandled(&project)
+            .iter()
+            .any(|i| i.event == "agent still starting")
+    );
+
+    *world.agents.borrow_mut() = format!(
+        "[{}]",
+        agent_json("w2", "w2:t1", "w2:p1", &t.cwd, &t.agent_name, "idle")
+    );
+    ticker::tick_project(&ctx, &project).unwrap();
+    settled(&project);
+    ticker::tick_project(&ctx, &project).unwrap();
+    let recovered = thread::load(&project, &t.id).unwrap();
+    assert!(recovered.launch_pending.is_empty());
+    assert!(
+        recovered
+            .error
+            .contains("timed out waiting for agent startup")
+    );
+    assert!(!recovered.prompt_pending);
+    assert_eq!(world.runner.count("agent start"), 1);
+    assert_eq!(world.runner.count("agent prompt"), 1);
+}
+
+#[test]
+fn an_expired_start_counts_once_and_retries_only_at_an_idle_shell() {
+    for idle in [false, true] {
+        let (world, project, t) = launch_world("claude", "");
+        world.runner.on("agent start", fail(1, r#"{"error":{"code":"agent_not_ready","message":"agent is blocked during startup"}}"#));
+        let ctx = world.ctx();
+        ticker::tick_project(&ctx, &project).unwrap();
+        thread::update(&project, &t.id, |t| {
+            t.launched_at = "2026-01-01T00:00:00Z".into()
+        })
+        .unwrap();
+        world.idle_shell.set(idle);
+        ticker::tick_project(&ctx, &project).unwrap();
+        let expired = thread::load(&project, &t.id).unwrap();
+        assert_eq!(expired.launch_attempts, 1);
+        assert!(expired.error.contains("blocked during startup"));
+        assert_eq!(world.runner.count("agent start"), 1);
+        ticker::tick_project(&ctx, &project).unwrap();
+        assert_eq!(world.runner.count("agent start"), if idle { 2 } else { 1 });
+        if !idle {
+            assert_eq!(expired.status, Status::Failed);
+            assert!(expired.error.contains("inspect the original pane"));
+        }
+    }
+}
+
+#[test]
+fn opencode_launch_requires_the_model_in_global_or_project_config() {
+    let model = "custom/requested";
+    for defined in [false, true] {
+        let (world, project, t) = launch_world("opencode", model);
+        let config = world.home.path().join(".config/opencode");
+        std::fs::create_dir_all(&config).unwrap();
+        let global = r#"{"provider":{"custom":{"models":{"default":{"name":"Default"}}}}}"#;
+        std::fs::write(config.join("opencode.json"), global).unwrap();
+        if defined {
+            std::fs::write(
+                Path::new(&t.cwd).join("opencode.jsonc"),
+                r#"{
+                // Keep the global provider settings and add the project model.
+                "provider": {"custom": {"models": {"requested": {"name": "Requested"},},},},
+            }"#,
+            )
+            .unwrap();
+        }
+        world.runner.on(
+            "agent start",
+            ok(r#"{"result":{"agent":{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2"}}}"#),
+        );
+        ticker::tick_project(&world.ctx(), &project).unwrap();
+        assert_eq!(world.runner.count("agent start"), usize::from(defined));
+        let saved = thread::load(&project, &t.id).unwrap();
+        if !defined {
+            assert_eq!(saved.status, Status::Failed);
+            assert!(saved.error.contains(model));
+            assert!(
+                inbox::unhandled(&project)
+                    .iter()
+                    .any(|i| i.summary.contains(model))
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(config.join("opencode.json")).unwrap(),
+            global
+        );
+    }
+}
+
+#[test]
+fn codex_uses_the_newest_matching_rollout_to_record_session_and_check_model() {
+    let (world, project, t) = launch_world("codex", "gpt-requested");
+    world.runner.on(
+        "agent start",
+        ok(r#"{"result":{"agent":{"pane_id":"w2:p1","tab_id":"w2:t1","workspace_id":"w2"}}}"#),
+    );
+    let ctx = world.ctx();
+    ticker::tick_project(&ctx, &project).unwrap();
+    let dir = world.home.path().join(".codex/sessions/2026/12/16");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, cwd, model) in [
+        ("01", t.cwd.as_str(), "gpt-older"),
+        ("02", t.cwd.as_str(), "gpt-observed"),
+        ("03", "/different-dir", "gpt-requested"),
+    ] {
+        let meta =
+            serde_json::json!({"type":"session_meta", "payload":{"session_id":id, "cwd":cwd}});
+        let turn = serde_json::json!({"type":"turn_context", "payload":{"model":model}});
+        std::fs::write(
+            dir.join(format!("rollout-{id}.jsonl")),
+            format!("{meta}\n{turn}\n"),
+        )
+        .unwrap();
+    }
+    *world.agents.borrow_mut() = format!(
+        "[{}]",
+        agent_json("w2", "w2:t1", "w2:p1", &t.cwd, &t.agent_name, "working")
+            .replace("claude", "codex")
+    );
+    ticker::tick_project(&ctx, &project).unwrap();
+    ticker::tick_project(&ctx, &project).unwrap();
+    let saved = thread::load(&project, &t.id).unwrap();
+    assert_eq!(saved.agent_session, "02");
+    assert_eq!(saved.observed_model, "gpt-observed");
+    let items = inbox::unhandled(&project);
+    let warnings: Vec<_> = items
+        .iter()
+        .filter(|i| i.event == "check launch model")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].summary.contains("gpt-requested"));
+    assert!(warnings[0].summary.contains("gpt-observed"));
+
+    // Restart with the existing profile uses the recovered native session.
+    *world.agents.borrow_mut() = "[]".into();
+    thread::update(&project, &t.id, |t| t.prompt_pending = false).unwrap();
+    threads::restart(&ctx, &project.slug, &t.id, None).unwrap();
+    ticker::tick_project(&ctx, &project).unwrap();
+    assert_eq!(world.runner.count("agent start"), 2);
+    assert_eq!(world.runner.count("resume 02"), 1);
+}
+
 #[test]
 fn thread_start_returns_without_an_agent_and_the_ticker_launches_then_prompts() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     let worktree = world.home.path().join("wt");
     std::fs::create_dir(&worktree).unwrap();
@@ -339,6 +551,7 @@ fn thread_start_returns_without_an_agent_and_the_ticker_launches_then_prompts() 
 #[test]
 fn one_agent_start_per_project_per_tick_and_three_failures_give_failed() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     let cwd = world.home.path().to_path_buf();
     let cwd_text = cwd.to_string_lossy().into_owned();
@@ -364,7 +577,7 @@ fn one_agent_start_per_project_per_tick_and_three_failures_give_failed() {
         "agent start",
         fail(
             1,
-            r#"{"error":{"code":"timeout","message":"timed out waiting for agent startup"}}"#,
+            r#"{"error":{"code":"spawn_failed","message":"launch rejected"}}"#,
         ),
     );
 
@@ -982,6 +1195,7 @@ fn thread_start_and_open_refuse_profiles_off_the_allow_list() {
 #[test]
 fn a_thread_launches_with_its_profile_and_fails_closed_once_disallowed() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     write_profiles(
         &world,
@@ -1003,7 +1217,10 @@ fn a_thread_launches_with_its_profile_and_fails_closed_once_disallowed() {
     );
     world.runner.on(
         "agent start",
-        fail(1, r#"{"error":{"code":"timeout","message":"timed out"}}"#),
+        fail(
+            1,
+            r#"{"error":{"code":"spawn_failed","message":"launch rejected"}}"#,
+        ),
     );
     let ctx = world.ctx();
     let _ = ticker::tick_project(&ctx, &project);
@@ -1062,6 +1279,7 @@ fn a_legacy_thread_keeps_claude_flags_to_claude() {
     // Threads from before profiles, in a project whose default is Claude.
     for (kind, flagged) in [("claude", true), ("codex", false)] {
         let world = World::new();
+        world.allow_launches();
         let project = world.project("demo", "a.sock");
         write_profiles(
             &world,
@@ -1106,6 +1324,7 @@ fn a_legacy_thread_keeps_claude_flags_to_claude() {
 #[test]
 fn a_stored_launch_flag_is_dropped_at_launch_with_one_item() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     let cwd = world.home.path().to_string_lossy().into_owned();
     world.thread(&project, world.home.path(), |t| {
@@ -1119,7 +1338,10 @@ fn a_stored_launch_flag_is_dropped_at_launch_with_one_item() {
     );
     world.runner.on(
         "agent start",
-        fail(1, r#"{"error":{"code":"timeout","message":"timed out"}}"#),
+        fail(
+            1,
+            r#"{"error":{"code":"spawn_failed","message":"launch rejected"}}"#,
+        ),
     );
 
     let ctx = world.ctx();
@@ -1160,6 +1382,7 @@ fn a_stored_launch_flag_is_dropped_at_launch_with_one_item() {
 #[test]
 fn yolo_launches_each_thread_with_its_own_harness_flag() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     let cwd = world.home.path().to_string_lossy().into_owned();
     world.thread(&project, world.home.path(), |t| {
@@ -2442,6 +2665,7 @@ fn local_threads_and_each_due_machine_get_one_agent_start_per_tick() {
         runner: FakeRunner::new(),
         ..world
     };
+    world.allow_launches();
     let home = world.home.path().to_string_lossy().into_owned();
     thread::update(&project, "t-0001", |t| t.prompt_pending = true).unwrap();
     let pending = |machine: &str, workspace: &str| {
@@ -2533,6 +2757,7 @@ fn every_project_sharing_a_machine_is_polled_in_its_due_tick() {
         runner: FakeRunner::new(),
         ..world
     };
+    world.allow_launches();
     let home = world.home.path().to_string_lossy().into_owned();
     // A second project whose only thread waits to launch on the same "box".
     let other = world.project("other", "a.sock");
@@ -3115,6 +3340,7 @@ fn open_new_starts_a_fresh_coordinator_beside_a_live_one_without_its_session() {
 #[test]
 fn a_tab_thread_with_a_repo_gets_its_brief_seconds_after_its_agent_is_ready() {
     let world = World::new();
+    world.allow_launches();
     let project = world.project("demo", "a.sock");
     let repo = world.home.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -4235,6 +4461,7 @@ fn remote_profile_world(allow: Option<&str>) -> (World, Project, String) {
         runner: FakeRunner::new(),
         ..world
     };
+    world.allow_launches();
     let home = world.home.path().to_string_lossy().into_owned();
     let ctx = world.ctx();
     std::fs::create_dir_all(&ctx.config_dir).unwrap();

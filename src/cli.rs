@@ -43,6 +43,18 @@ impl From<SessionArgs> for SessionFlags {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    CheckThreadAgent {
+        #[arg(value_parser = ["codex", "opencode"])]
+        kind: String,
+        cwd: PathBuf,
+        #[arg(long, default_value = "")]
+        model: String,
+        #[arg(long, default_value = "")]
+        session: String,
+        #[arg(long, default_value = "")]
+        since: String,
+    },
     /// Create a project folder with its skeleton files
     New {
         name: String,
@@ -695,6 +707,29 @@ pub fn run() -> Result<()> {
     };
 
     match cli.command {
+        Command::CheckThreadAgent {
+            kind,
+            cwd,
+            model,
+            session,
+            since,
+        } => {
+            if kind == "opencode" {
+                crate::launch_checks::check_opencode(&env, &cwd, &model)?;
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string(&crate::launch_checks::codex_rollout(
+                        &env,
+                        &cwd,
+                        &session,
+                        &since,
+                        !model.is_empty()
+                    ))?
+                );
+            }
+            Ok(())
+        }
         Command::New {
             name,
             goal,

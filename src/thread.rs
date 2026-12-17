@@ -17,6 +17,7 @@ pub const NOT_READY_SECS: i64 = 60;
 pub const MEMORY_CAP_CHARS: usize = 32_000;
 pub const LIBRARY_CAP_KB: u64 = 50 * 1024;
 pub const MAX_LAUNCH_ATTEMPTS: u32 = 3;
+pub const AGENT_START_GRACE_SECS: i64 = 180;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +84,17 @@ pub struct Thread {
     pub launch_attempts: u32,
     /// When the ticker last ran `agent start` for this thread.
     pub launched_at: String,
+    /// A dispatched start whose readiness still needs confirmation.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub launch_pending: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub expected_model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub observed_model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent_session: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub model_warning: bool,
     /// Times the brief was typed or its line submitted with Enter. Above zero,
     /// a copy may sit in the input box, so the screen is read before any retry.
     pub brief_attempts: u32,
@@ -673,6 +685,9 @@ pub fn group(thread: &Thread, live: &Live, now: jiff::Timestamp) -> Group {
         } else {
             Group::WaitingOnYou
         };
+    }
+    if thread.status == Status::Open && !thread.launch_pending.is_empty() {
+        return Group::Working;
     }
     // 3: a failed start, a dead pane, or a launch stuck on a dialog.
     let stuck_launch = thread.prompt_pending
