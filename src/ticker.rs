@@ -589,7 +589,7 @@ fn mark_paused(ctx: &Ctx, project: &Project, sessions: &mut Sessions) {
 /// A project's agents and Spaces in sidebar order: coordinators, then local
 /// threads by need; the home Space, then each thread's repository Space and
 /// its own. Each agent carries its sub-line (the state line's fact and its
-/// fresh self-reported activity).
+/// fresh self-reported activity or live agent state).
 fn part(
     ctx: &Ctx,
     project: &Project,
@@ -601,17 +601,25 @@ fn part(
     let slug = &project.slug;
     let threads = open_threads(project, false);
     let activity = |pane: &str| -> (Option<crate::progress::Record>, String) {
-        let terminal = agents
-            .iter()
-            .find(|a| a.pane_id == pane)
-            .map(|a| a.terminal_id.clone())
-            .unwrap_or_default();
-        let report = crate::progress::self_report(&ctx.root, &record.socket, pane, &terminal);
+        let Some(agent) = agents.iter().find(|a| a.pane_id == pane) else {
+            return (None, String::new());
+        };
+        let report =
+            crate::progress::self_report(&ctx.root, &record.socket, pane, &agent.terminal_id);
         let text = report
             .as_ref()
             .filter(|r| crate::progress::fresh(r))
             .map(|r| r.activity.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                match agent.agent_status.as_str() {
+                    "working" => "Working",
+                    "blocked" | "waiting" => "Waiting for input",
+                    "idle" | "done" => "Idle",
+                    _ if agent.interactive_ready => "Idle",
+                    _ => "State unknown",
+                }
+                .into()
+            });
         (report, text)
     };
     let mut panes: Vec<crate::grouping::PaneRow> = Vec::new();
@@ -1613,6 +1621,76 @@ mod tests {
             version: version.into(),
             ..Info::default()
         })
+    }
+
+    #[test]
+    fn sidebar_uses_live_activity_until_a_current_terminal_reports() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::for_test(home.path(), &[]);
+        let runner = FakeRunner::new();
+        let ctx = Ctx {
+            env: &env,
+            root: home.path().to_path_buf(),
+            config_dir: home.path().join("cfg"),
+            runner: &runner,
+            detached_ticker: false,
+        };
+        let project = project::create(&ctx.root, "demo", "", vec![]).unwrap();
+        let coordinator = project::Coordinator {
+            socket: "/herdr.sock".into(),
+            pane_id: "w1:p1".into(),
+            ..Default::default()
+        };
+        let thread = thread::Thread {
+            id: "t-0001".into(),
+            pane_id: "w1:p2".into(),
+            ..Default::default()
+        };
+        project::write_atomic(
+            &thread::record_path(&project, &thread.id),
+            toml::to_string(&thread).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let agent = |pane: &str, terminal: &str, status: &str| Agent {
+            pane_id: pane.into(),
+            terminal_id: terminal.into(),
+            agent_status: status.into(),
+            ..Default::default()
+        };
+        let agents = [
+            agent("w1:p1", "coord", "idle"),
+            agent("w1:p2", "worker", "working"),
+        ];
+        let rows = |agents: &[Agent], paused| {
+            part(&ctx, &project, &coordinator, &[], agents, paused)
+                .panes
+                .into_iter()
+                .map(|pane| pane.sub)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&agents, false), ["Idle", "Working"]);
+        let mut report = crate::progress::Record {
+            socket: coordinator.socket.clone(),
+            pane_id: thread.pane_id.clone(),
+            terminal_id: "worker".into(),
+            activity: "Testing changes".into(),
+            percent: Some(65),
+            reported_at: crate::progress::now(),
+            ..Default::default()
+        };
+        crate::progress::save(&ctx.root, &report).unwrap();
+        assert_eq!(rows(&agents, false), ["Idle", "Testing changes"]);
+        assert_eq!(rows(&agents, true), ["", ""]);
+        assert_eq!(rows(&agents[..1], false), ["Idle", ""]);
+        let restarted = [agents[0].clone(), agent("w1:p2", "new-worker", "blocked")];
+        assert_eq!(rows(&restarted, false), ["Idle", "Waiting for input"]);
+        report.reported_at -= (crate::progress::ACTIVITY_TTL_MS / 1000) as i64;
+        crate::progress::save(&ctx.root, &report).unwrap();
+        assert_eq!(rows(&agents, false), ["Idle", "Working"]);
+        assert_eq!(
+            crate::progress::load(&ctx.root, &report.socket, &report.pane_id),
+            Some(report)
+        );
     }
 
     #[test]

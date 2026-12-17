@@ -493,14 +493,16 @@ pub fn hook(ctx: &Ctx, agent: &str) -> Result<()> {
     std::io::stdin()
         .take(1_048_576)
         .read_to_string(&mut input)?;
-    let Ok(event) = serde_json::from_str::<serde_json::Value>(&input) else {
-        return Ok(());
-    };
-    let Some(harness) = crate::setup::harness(agent) else {
+    let Ok(mut event) = serde_json::from_str::<serde_json::Value>(&input) else {
         return Ok(());
     };
     let native = event["hook_event_name"].as_str().unwrap_or("").to_string();
-    let event = normalize(harness, event);
+    let harness = crate::setup::harness(agent);
+    if let Some(harness) = harness {
+        event = normalize(harness, event);
+    } else if agent != "opencode" {
+        return Ok(());
+    }
     if !eligible(&event) {
         return Ok(());
     }
@@ -555,7 +557,11 @@ pub fn hook(ctx: &Ctx, agent: &str) -> Result<()> {
         save(&ctx.root, &record)?;
     }
     if let Some(text) = text {
-        println!("{}", output(harness, &native, &text));
+        let reply = match harness {
+            Some(harness) => output(harness, &native, &text),
+            None => serde_json::json!({"additionalContext": text}),
+        };
+        println!("{reply}");
     }
     Ok(())
 }

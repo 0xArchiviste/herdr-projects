@@ -252,7 +252,7 @@ enum Command {
     },
     /// Install the plugin's progress hooks (Claude Code, Codex, Droid, Gemini CLI, Copilot CLI) and its `autoproject` skill (Claude Code, Codex)
     Configure {
-        /// Harnesses to configure, comma-separated: claude, codex, droid, gemini, copilot (default: those installed)
+        /// Harnesses to configure, comma-separated: claude, codex, droid, gemini, copilot, opencode (default: those installed)
         #[arg(long, value_delimiter = ',', value_parser = crate::setup::AGENTS)]
         clients: Vec<String>,
         #[arg(long, value_name = "DIR")]

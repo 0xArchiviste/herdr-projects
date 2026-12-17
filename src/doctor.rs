@@ -520,7 +520,8 @@ fn report(
     // Hooks: ours in place and pointing at this binary; the standalone
     // agent-progress plugin's hooks gone (never edited by this plugin).
     let journal = crate::setup::load_journal(config_dir);
-    for agent in crate::setup::AGENTS {
+    for harness in &crate::setup::HARNESSES {
+        let agent = harness.agent;
         let file = crate::setup::hook_file(env, agent, None, None);
         let Ok(Some(text)) = crate::setup::read(&file) else {
             continue;
