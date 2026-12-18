@@ -5412,6 +5412,23 @@ fn credential_placement_runs_through_thread_start() {
                 pushed.contains("test-worker:/worker/example"),
                 "{case}: {pushed}"
             );
+            // Even --machine w1 runs the project's own thread profile, not
+            // the worker's default.
+            let resolved = w
+                .runner
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| c.display().contains("profile resolve"))
+                .map(|c| c.display())
+                .collect::<Vec<_>>();
+            assert!(
+                !resolved.is_empty()
+                    && resolved
+                        .iter()
+                        .all(|c| c.contains("profile resolve -- qwen-local")),
+                "{case}: {resolved:?}"
+            );
             if case == "local" {
                 assert_eq!(record.origin, "", "{case}");
                 assert!(pushed.ends_with(":refs/remotes/origin/main"), "{pushed}");

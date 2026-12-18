@@ -187,10 +187,14 @@ pub fn prepare(
             args.profile.as_deref(),
         )?)
     };
+    // The project's own profile on the worker too: an explicit --machine w1
+    // without --profile takes the project's thread_profile, never the
+    // worker's default.
     let requested = args
         .profile
         .as_deref()
-        .or(local_profile.as_ref().map(|profile| profile.name.as_str()));
+        .or(local_profile.as_ref().map(|profile| profile.name.as_str()))
+        .or(Some(settings.thread_profile.as_str()));
     let profile = threads::thread_profile(ctx, project, WORKER, requested).map_err(|_| {
         anyhow::anyhow!(
             "profile {} is unavailable on {WORKER}",
