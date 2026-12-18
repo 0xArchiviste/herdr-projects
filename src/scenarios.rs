@@ -5189,14 +5189,31 @@ fn credential_placement_runs_through_thread_start() {
         "inherited",
         "home",
         "frozen",
+        "prefer",
+        "prefer-required",
+        "never",
+        "never-explicit",
+        "kaiba",
+        "kaiba-allowed",
     ] {
         let w = World::with_worker_offline(case == "offline");
-        let p = w.project("demo", "a.sock");
+        let slug = if case.starts_with("kaiba") {
+            "kaiba-demo"
+        } else {
+            "demo"
+        };
+        let p = w.project(slug, "a.sock");
         let repo = w.home.path().join("example");
         let wt = w.home.path().join("worktree");
         std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir(&wt).unwrap();
-        std::fs::write(p.project_md(), format!("+++\nname = 'Demo'\nthread_profile = 'qwen-local'\n[[repos]]\npath = '{}'\n+++\nHome-only fixture instructions.\n", repo.display())).unwrap();
+        let worker_setting = match case {
+            "prefer" | "prefer-required" => "worker = 'prefer'\n",
+            "never" | "never-explicit" => "worker = 'never'\n",
+            "kaiba-allowed" => "worker = 'allowed'\n",
+            _ => "",
+        };
+        std::fs::write(p.project_md(), format!("+++\nname = 'Demo'\nthread_profile = 'qwen-local'\n{worker_setting}[[repos]]\npath = '{}'\n+++\nHome-only fixture instructions.\n", repo.display())).unwrap();
         let ctx = w.ctx();
         std::fs::create_dir_all(&ctx.config_dir).unwrap();
         std::fs::write(
@@ -5205,9 +5222,9 @@ fn credential_placement_runs_through_thread_start() {
         )
         .unwrap();
         let swarm = if case == "excluded" {
-            "[swarm]\nexcluded_projects = ['demo']\n"
+            "[swarm]\nexcluded_projects = ['demo']\n".to_string()
         } else {
-            ""
+            String::new()
         };
         let trading = if case == "trading" {
             "[projects.demo]\ntrading_keys = true\n"
@@ -5215,7 +5232,7 @@ fn credential_placement_runs_through_thread_start() {
             ""
         };
         let fleet = format!(
-            "{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\ndemo = '/worker/example'\n{trading}"
+            "{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\n{slug} = '/worker/example'\n{trading}"
         );
         std::fs::write(ctx.config_dir.join("fleet.toml"), fleet).unwrap();
         if matches!(case, "full" | "explicit" | "machine-id") {
@@ -5266,28 +5283,39 @@ fn credential_placement_runs_through_thread_start() {
             wt = wt.display(),
         )));
         let credentials = match case {
-            "default" => crate::thread::Credentials::Maybe,
-            "required" => crate::thread::Credentials::Required,
+            "default" | "prefer" => crate::thread::Credentials::Maybe,
+            "required" | "prefer-required" => crate::thread::Credentials::Required,
             _ => crate::thread::Credentials::None,
         };
-        let worker = matches!(case, "worker" | "explicit" | "machine-id");
+        let worker = matches!(
+            case,
+            "worker" | "explicit" | "machine-id" | "prefer" | "kaiba-allowed"
+        );
         let result = threads::start(
             &ctx,
-            "demo",
+            slug,
             StartArgs {
                 title: "Check tests".into(),
-                repo: Some(if matches!(case, "explicit" | "machine-id" | "inherited") {
-                    "/worker/example".into()
-                } else {
-                    repo.to_string_lossy().into_owned()
-                }),
+                repo: Some(
+                    if matches!(
+                        case,
+                        "explicit" | "machine-id" | "inherited" | "never-explicit"
+                    ) {
+                        "/worker/example".into()
+                    } else {
+                        repo.to_string_lossy().into_owned()
+                    },
+                ),
                 machine: match case {
-                    "explicit" | "inherited" => Some("w1".into()),
+                    "explicit" | "inherited" | "never-explicit" => Some("w1".into()),
                     "machine-id" => Some("test-uuid".into()),
                     "home" => Some("home".into()),
                     _ => None,
                 },
-                explicit_machine: matches!(case, "explicit" | "machine-id" | "home"),
+                explicit_machine: matches!(
+                    case,
+                    "explicit" | "machine-id" | "home" | "never-explicit"
+                ),
                 credentials,
                 fleet_config: None,
                 profile: None,
@@ -5304,6 +5332,12 @@ fn credential_placement_runs_through_thread_start() {
             assert!(result.unwrap_err().to_string().contains("paused"));
             continue;
         }
+        if case == "never-explicit" {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("worker = never"), "{case}: {error}");
+            assert_eq!(w.runner.count(" push "), 0, "{case}");
+            continue;
+        }
         let record = result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
         assert_eq!(record.credentials, credentials, "{case}");
         assert_eq!(record.machine, if worker { "w1" } else { "" }, "{case}");
@@ -5316,6 +5350,8 @@ fn credential_placement_runs_through_thread_start() {
             "trading" => "trading-key",
             "keywords" | "inherited" => "mentions \"mainnet\"",
             "publish" => "blocked paths: \"secret/.env\"",
+            "never" => "worker = never",
+            "kaiba" => "worker = never",
             _ => "",
         };
         assert!(

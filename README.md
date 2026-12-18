@@ -121,6 +121,16 @@ requests the worker explicitly and bypasses automatic slot and keyword
 checks. Projects with `trading_keys = true` or `offload = "never"` in fleet
 policy stay at home.
 
+Each project also chooses in PROJECT.md, with `herdr-projects set <slug>
+worker allowed|never|prefer` (or the popup):
+
+- `allowed` (the default): only `--credentials none` threads try the worker.
+- `prefer`: every thread that is not `--credentials required` tries it.
+- `never`: no thread goes, and `--machine w1` is refused.
+
+An unset `kaiba-*` project counts as `never`, and so does a value this
+binary does not know. Every worker check below still applies.
+
 Add the worker's checkout and optional limits to
 `~/.config/herdr-projects/fleet.toml` (or pass `--fleet-config`):
 
