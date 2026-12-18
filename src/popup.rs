@@ -659,6 +659,10 @@ pub fn build(ctx: &Ctx, section: Section, scope: Option<&str>) -> Vec<Row> {
                         ("auto_resolve_days", s.auto_resolve_days.to_string()),
                         ("nudge", s.nudge.to_string()),
                         ("mute", s.mute.to_string()),
+                        (
+                            "worker",
+                            s.worker_policy(&project.slug).as_str().to_string(),
+                        ),
                         ("repos.add", crate::settings::repos_text(&s)),
                         ("repos.remove", crate::settings::repos_text(&s)),
                     ];
@@ -2087,6 +2091,22 @@ impl<'a> Popup<'a> {
                             Mode::Pick {
                                 label: name.clone(),
                                 options: vec![(value != "true").to_string(), value.clone()],
+                                selected: 0,
+                                action,
+                            }
+                        }
+                        "worker" => {
+                            let mut action = action;
+                            action.push("{}".into());
+                            let mut options: Vec<String> = ["allowed", "never", "prefer"]
+                                .iter()
+                                .filter(|o| **o != value)
+                                .map(|o| o.to_string())
+                                .collect();
+                            options.push(value.clone());
+                            Mode::Pick {
+                                label: name.clone(),
+                                options,
                                 selected: 0,
                                 action,
                             }

@@ -11,7 +11,7 @@ use crate::paths::Ctx;
 use crate::project::{self, Project, Settings};
 
 /// The keys `set` accepts, with what they hold.
-pub const KEYS: [(&str, &str); 10] = [
+pub const KEYS: [(&str, &str); 11] = [
     ("name", "text"),
     ("goal", "text"),
     ("coordinator_profile", "profile name"),
@@ -20,6 +20,7 @@ pub const KEYS: [(&str, &str); 10] = [
     ("auto_resolve_days", "number (0 = never)"),
     ("nudge", "true/false"),
     ("mute", "true/false"),
+    ("worker", "allowed/never/prefer (swarm worker)"),
     ("repos.add", "PATH or PATH@MACHINE"),
     ("repos.remove", "PATH"),
 ];
@@ -114,6 +115,11 @@ pub fn set_in(text: &str, key: &str, value: &str) -> Result<String> {
             doc[key] = toml_edit::value(n);
         }
         "nudge" | "mute" => doc[key] = toml_edit::value(parse_bool(value)?),
+        "worker" => {
+            let policy = project::WorkerPolicy::parse(value)
+                .with_context(|| format!("`{value}` is not allowed, never or prefer"))?;
+            doc[key] = toml_edit::value(policy.as_str());
+        }
         "repos.add" => {
             let repo = project::parse_repo_arg(value);
             if repo.path.is_empty() {
@@ -370,6 +376,30 @@ mod tests {
             project::parse_project_md(&goal).unwrap().0.goal,
             "Ship \"it\""
         );
+    }
+
+    #[test]
+    fn the_worker_setting_takes_three_words_and_an_unset_kaiba_project_stays_home() {
+        use crate::project::WorkerPolicy;
+        let preferred = set_in(MD, "worker", "Prefer").unwrap();
+        assert!(preferred.contains("worker = \"prefer\""), "{preferred}");
+        let settings = project::parse_project_md(&preferred).unwrap().0;
+        assert_eq!(settings.worker_policy("demo"), WorkerPolicy::Prefer);
+        assert_eq!(settings.worker_policy("kaiba-cord"), WorkerPolicy::Prefer);
+        for bad in ["", "yes", "always", "w1"] {
+            assert!(set_in(MD, "worker", bad).is_err(), "{bad:?}");
+        }
+        let unset = project::parse_project_md(MD).unwrap().0;
+        assert_eq!(unset.worker_policy("demo"), WorkerPolicy::Allowed);
+        assert_eq!(unset.worker_policy("kaiba-cord"), WorkerPolicy::Never);
+        // A hand-edited value the binary does not know keeps threads home.
+        let odd = project::parse_project_md("+++\nworker = \"sometimes\"\n+++\n")
+            .unwrap()
+            .0;
+        assert_eq!(odd.worker_policy("demo"), WorkerPolicy::Never);
+        // An unset project serializes without the key, as before.
+        let created = toml::to_string(&project::Settings::default()).unwrap();
+        assert!(!created.contains("worker"), "{created}");
     }
 
     #[test]

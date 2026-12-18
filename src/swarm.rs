@@ -39,7 +39,46 @@ struct Swarm {
 #[serde(default)]
 struct Worker {
     slots: usize,
-    repos: BTreeMap<String, String>,
+    /// Project slug -> its checkout there, or a list of checkouts for a
+    /// project with several repositories (matched by folder name).
+    repos: BTreeMap<String, Repos>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum Repos {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Repos {
+    fn paths(&self) -> &[String] {
+        match self {
+            Repos::One(path) => std::slice::from_ref(path),
+            Repos::Many(paths) => paths,
+        }
+    }
+}
+
+/// The worker checkout for `requested` (a home repo, or a worker path
+/// itself): the one with its folder name. A single configured checkout is
+/// returned as is; `matching_repo` then checks the folder name.
+fn worker_repo(repos: &Repos, requested: &str) -> Result<String> {
+    let paths = repos.paths();
+    if let [only] = paths {
+        return Ok(only.clone());
+    }
+    let name = Path::new(requested).file_name();
+    let mut found = paths
+        .iter()
+        .filter(|path| path.as_str() == requested || Path::new(path).file_name() == name);
+    let path = found
+        .next()
+        .context("there is no worker checkout for this repository")?;
+    if found.next().is_some() {
+        bail!("several worker checkouts match this repository");
+    }
+    Ok(path.clone())
 }
 
 impl Default for Worker {
@@ -56,6 +95,9 @@ impl Default for Worker {
 struct ProjectPolicy {
     trading_keys: bool,
     offload: String,
+    /// Home repo folder name -> exact repo-relative paths the history audit
+    /// lets through for that repository only (a user's ruling, e.g. dcya).
+    audit_allow: BTreeMap<String, Vec<String>>,
 }
 
 pub struct Placement {
@@ -117,7 +159,7 @@ pub fn prepare(
             bail!("{WORKER} has no free slots ({used}/{})", worker.slots);
         }
     }
-    let repo = worker
+    let repos = worker
         .repos
         .get(&project.slug)
         .context("there is no worker checkout configured for this project")?;
@@ -125,6 +167,7 @@ pub fn prepare(
         .repo
         .as_deref()
         .context("a worker thread needs --repo")?;
+    let repo = &worker_repo(repos, requested_repo)?;
     if !matches!(args.kind, None | Some(Kind::Worktree)) {
         bail!("only worktree threads run on {WORKER}");
     }
@@ -144,10 +187,14 @@ pub fn prepare(
             args.profile.as_deref(),
         )?)
     };
+    // The project's own profile on the worker too: an explicit --machine w1
+    // without --profile takes the project's thread_profile, never the
+    // worker's default.
     let requested = args
         .profile
         .as_deref()
-        .or(local_profile.as_ref().map(|profile| profile.name.as_str()));
+        .or(local_profile.as_ref().map(|profile| profile.name.as_str()))
+        .or(Some(settings.thread_profile.as_str()));
     let profile = threads::thread_profile(ctx, project, WORKER, requested).map_err(|_| {
         anyhow::anyhow!(
             "profile {} is unavailable on {WORKER}",
@@ -162,8 +209,23 @@ pub fn prepare(
         );
     }
     check_harness(ctx.runner, &target, &profile)?;
-    let (commit, origin) = publish(ctx.runner, &home, &target, repo, args.base.as_deref())
-        .context("repository cannot be published")?;
+    let folder = Path::new(&home)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let allow = policy
+        .and_then(|p| p.audit_allow.get(&folder))
+        .cloned()
+        .unwrap_or_default();
+    let (commit, origin) = publish(
+        ctx.runner,
+        &home,
+        &target,
+        repo,
+        args.base.as_deref(),
+        &allow,
+    )
+    .context("repository cannot be published")?;
     Ok(Placement {
         repo: repo.clone(),
         commit,
@@ -221,7 +283,6 @@ fn brief_keyword(text: &str) -> Option<String> {
                     | "wallets"
                     | "password"
                     | "passwords"
-                    | "live"
                     | "mainnet"
                     | "trading"
             )
@@ -287,7 +348,9 @@ fn git(runner: &dyn Runner, repo: &str, args: &[&str]) -> Result<String> {
     Ok(out.stdout)
 }
 
-fn audit(runner: &dyn Runner, repo: &str, commit: &str) -> Result<()> {
+/// Refuses a commit whose history ever held a secret-looking path, except
+/// the exact repo-relative paths in `allow`.
+fn audit(runner: &dyn Runner, repo: &str, commit: &str, allow: &[String]) -> Result<()> {
     let paths = git(
         runner,
         repo,
@@ -307,7 +370,7 @@ fn audit(runner: &dyn Runner, repo: &str, commit: &str) -> Result<()> {
     let blocked: BTreeSet<_> = paths
         .split('\0')
         .map(|path| path.trim_start_matches('\n'))
-        .filter(|path| secret_path(path))
+        .filter(|path| secret_path(path) && !allow.iter().any(|a| a == path))
         .collect();
     if !blocked.is_empty() {
         let names: Vec<_> = blocked
@@ -328,6 +391,7 @@ fn publish(
     target: &str,
     repo: &str,
     base: Option<&str>,
+    allow: &[String],
 ) -> Result<(String, String)> {
     // Git's SCP-like URL parser must only see a validated SSH host and an
     // absolute checkout path. No remote URL from the project is sent to w1.
@@ -350,35 +414,66 @@ fn publish(
     if git(runner, home, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         bail!("cannot audit history from a shallow home clone");
     }
-    let default = git(runner, home, &["symbolic-ref", "refs/remotes/origin/HEAD"])?;
-    let default = default.trim();
-    let branch = default
-        .strip_prefix("refs/remotes/origin/")
-        .context("home checkout has no origin default branch")?;
+    // A repository with no origin publishes its local main (or master); the
+    // worker sees it as origin/<branch> all the same, and its branches come
+    // home by fetch, not by PR.
+    let origin = git(runner, home, &["remote", "get-url", "origin"]).ok();
+    let (branch, source) = match &origin {
+        Some(_) => {
+            let default = git(runner, home, &["symbolic-ref", "refs/remotes/origin/HEAD"])?;
+            let branch = default
+                .trim()
+                .strip_prefix("refs/remotes/origin/")
+                .context("home checkout has no origin default branch")?
+                .to_string();
+            let source = format!("refs/remotes/origin/{branch}");
+            (branch, source)
+        }
+        None => {
+            let branch = ["main", "master"]
+                .into_iter()
+                .find(|b| {
+                    git(
+                        runner,
+                        home,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            &format!("refs/heads/{b}^{{commit}}"),
+                        ],
+                    )
+                    .is_ok()
+                })
+                .context("home checkout has no origin and no main or master branch")?;
+            (branch.to_string(), format!("refs/heads/{branch}"))
+        }
+    };
+    let default = format!("refs/remotes/origin/{branch}");
     if base.is_some_and(|base| base != format!("origin/{branch}")) {
         bail!("only origin/{branch} can be published for a worker thread");
     }
-    let origin = git(runner, home, &["remote", "get-url", "origin"])?;
-    git(
-        runner,
-        home,
-        &[
-            "fetch",
-            "--no-tags",
-            "origin",
-            &format!("refs/heads/{branch}:{default}"),
-        ],
-    )?;
+    if origin.is_some() {
+        git(
+            runner,
+            home,
+            &[
+                "fetch",
+                "--no-tags",
+                "origin",
+                &format!("refs/heads/{branch}:{default}"),
+            ],
+        )?;
+    }
     let commit = git(
         runner,
         home,
-        &["rev-parse", "--verify", &format!("{default}^{{commit}}")],
+        &["rev-parse", "--verify", &format!("{source}^{{commit}}")],
     )?;
     let commit = commit.trim();
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
         bail!("could not pin the default branch commit");
     }
-    audit(runner, home, commit)?;
+    audit(runner, home, commit, allow)?;
     git(
         runner,
         home,
@@ -390,7 +485,10 @@ fn publish(
             &format!("{commit}:{default}"),
         ],
     )?;
-    Ok((commit.to_string(), origin.trim().to_string()))
+    Ok((
+        commit.to_string(),
+        origin.map(|o| o.trim().to_string()).unwrap_or_default(),
+    ))
 }
 
 fn check_harness(runner: &dyn Runner, target: &str, profile: &ThreadProfile) -> Result<()> {
@@ -427,7 +525,14 @@ mod tests {
     #[test]
     fn checks_whole_words_in_task_and_title() {
         for word in [
-            "key", "KEYS", "wallets", "password", "live", "mainnet", "trading",
+            "key",
+            "KEYS",
+            "wallet",
+            "wallets",
+            "password",
+            "passwords",
+            "mainnet",
+            "trading",
         ] {
             assert_eq!(
                 brief_keyword(&format!("check {word}.")),
@@ -438,6 +543,9 @@ mod tests {
             brief_keyword("delivery, monkey tests and living docs"),
             None
         );
+        // "live" alone (the live Dash, a live preview) no longer blocks.
+        assert_eq!(brief_keyword("check the live Dash and go live"), None);
+        assert_eq!(brief_keyword("live trading"), Some("trading".into()));
     }
 
     #[test]
@@ -492,12 +600,77 @@ mod tests {
         git(&["commit", "-qm", "clean"]);
         let runner = crate::runner::RealRunner;
         std::fs::write(repo.path().join(".env"), "synthetic").unwrap();
-        assert!(audit(&runner, repo.path().to_str().unwrap(), "HEAD").is_ok());
+        assert!(audit(&runner, repo.path().to_str().unwrap(), "HEAD", &[]).is_ok());
         git(&["add", ".env"]);
         git(&["commit", "-qm", "tracked"]);
         git(&["rm", "-q", ".env"]);
         git(&["commit", "-qm", "deleted"]);
-        let err = audit(&runner, repo.path().to_str().unwrap(), "HEAD").unwrap_err();
+        let err = audit(&runner, repo.path().to_str().unwrap(), "HEAD", &[]).unwrap_err();
         assert!(err.to_string().contains(".env"), "{err:#}");
+    }
+
+    #[test]
+    fn an_allowlist_lets_through_only_its_exact_paths() {
+        // Failure modes: a listed name passes at another depth; one listed
+        // path lets the rest through; a path is matched by prefix or case.
+        use std::process::Command;
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(repo.path().join("certs/old")).unwrap();
+        std::fs::write(repo.path().join("certs/app.pem"), "synthetic").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let runner = crate::runner::RealRunner;
+        let dir = repo.path().to_str().unwrap();
+        let allow = vec!["certs/app.pem".to_string()];
+        assert!(audit(&runner, dir, "HEAD", &allow).is_ok());
+        assert!(audit(&runner, dir, "HEAD", &["certs/APP.pem".to_string()]).is_err());
+        assert!(audit(&runner, dir, "HEAD", &["certs".to_string()]).is_err());
+        std::fs::write(repo.path().join("certs/old/app.pem"), "synthetic").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "two"]);
+        let err = audit(&runner, dir, "HEAD", &allow).unwrap_err();
+        assert!(err.to_string().contains("certs/old/app.pem"), "{err:#}");
+        assert!(!err.to_string().contains("\"certs/app.pem\""), "{err:#}");
+    }
+
+    #[test]
+    fn worker_repos_take_one_path_or_a_list() {
+        let fleet: Fleet = toml::from_str(
+            "[swarm.workers.w1.repos]\none = '/w/one'\nmany = ['/w/a/inbox', '/w/a/suite']\n\n[projects.many.audit_allow]\nsuite = ['k.pem']\n",
+        )
+        .unwrap();
+        let w = &fleet.swarm.workers["w1"];
+        assert_eq!(w.repos["one"].paths(), ["/w/one"]);
+        assert_eq!(w.repos["many"].paths(), ["/w/a/inbox", "/w/a/suite"]);
+        assert_eq!(fleet.projects["many"].audit_allow["suite"], ["k.pem"]);
+        assert_eq!(
+            worker_repo(&w.repos["many"], "/home/x/suite").unwrap(),
+            "/w/a/suite"
+        );
+        assert_eq!(
+            worker_repo(&w.repos["many"], "/w/a/inbox").unwrap(),
+            "/w/a/inbox"
+        );
+        assert!(worker_repo(&w.repos["many"], "/home/x/other").is_err());
+        assert_eq!(
+            worker_repo(&w.repos["one"], "/anything/else").unwrap(),
+            "/w/one"
+        );
     }
 }

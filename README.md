@@ -121,6 +121,16 @@ requests the worker explicitly and bypasses automatic slot and keyword
 checks. Projects with `trading_keys = true` or `offload = "never"` in fleet
 policy stay at home.
 
+Each project also chooses in PROJECT.md, with `herdr-projects set <slug>
+worker allowed|never|prefer` (or the popup):
+
+- `allowed` (the default): only `--credentials none` threads try the worker.
+- `prefer`: every thread that is not `--credentials required` tries it.
+- `never`: no thread goes, and `--machine w1` is refused.
+
+An unset `kaiba-*` project counts as `never`, and so does a value this
+binary does not know. Every worker check below still applies.
+
 Add the worker's checkout and optional limits to
 `~/.config/herdr-projects/fleet.toml` (or pass `--fleet-config`):
 
@@ -133,10 +143,22 @@ slots = 4
 
 [swarm.workers.w1.repos]
 example = "/home/worker/swarm/repos/example"
+# A project with several repositories lists a checkout for each; a thread
+# gets the one whose folder name matches its --repo.
+multi = ["/home/worker/swarm/repos/multi/api", "/home/worker/swarm/repos/multi/web"]
 
 [projects.production-example]
 offload = "never"
+
+# The history audit refuses any secret-looking path. A user's ruling can let
+# exact repo-relative paths through for one repository (by its home folder
+# name) of one project; every other path is still checked.
+[projects.multi.audit_allow]
+api = ["certs/test-only.pem"]
 ```
+
+A repository with no `origin` publishes its local `main` (or `master`) to
+the worker; the thread's branch then comes home by fetch, not by PR.
 
 Register `w1` in Herdr. The listed home repo and worker checkout must have
 matching directory names. Keep a full clone and a configured `origin/HEAD`
