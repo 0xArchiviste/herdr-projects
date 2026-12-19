@@ -5189,14 +5189,36 @@ fn credential_placement_runs_through_thread_start() {
         "inherited",
         "home",
         "frozen",
+        "prefer",
+        "prefer-required",
+        "never",
+        "never-explicit",
+        "kaiba",
+        "kaiba-allowed",
+        "live-word",
+        "local",
+        "allowlist",
+        "allowlist-other-repo",
+        "multi",
     ] {
         let w = World::with_worker_offline(case == "offline");
-        let p = w.project("demo", "a.sock");
+        let slug = if case.starts_with("kaiba") {
+            "kaiba-demo"
+        } else {
+            "demo"
+        };
+        let p = w.project(slug, "a.sock");
         let repo = w.home.path().join("example");
         let wt = w.home.path().join("worktree");
         std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir(&wt).unwrap();
-        std::fs::write(p.project_md(), format!("+++\nname = 'Demo'\nthread_profile = 'qwen-local'\n[[repos]]\npath = '{}'\n+++\nHome-only fixture instructions.\n", repo.display())).unwrap();
+        let worker_setting = match case {
+            "prefer" | "prefer-required" => "worker = 'prefer'\n",
+            "never" | "never-explicit" => "worker = 'never'\n",
+            "kaiba-allowed" => "worker = 'allowed'\n",
+            _ => "",
+        };
+        std::fs::write(p.project_md(), format!("+++\nname = 'Demo'\nthread_profile = 'qwen-local'\n{worker_setting}[[repos]]\npath = '{}'\n+++\nHome-only fixture instructions.\n", repo.display())).unwrap();
         let ctx = w.ctx();
         std::fs::create_dir_all(&ctx.config_dir).unwrap();
         std::fs::write(
@@ -5205,17 +5227,24 @@ fn credential_placement_runs_through_thread_start() {
         )
         .unwrap();
         let swarm = if case == "excluded" {
-            "[swarm]\nexcluded_projects = ['demo']\n"
+            "[swarm]\nexcluded_projects = ['demo']\n".to_string()
         } else {
-            ""
+            String::new()
         };
-        let trading = if case == "trading" {
-            "[projects.demo]\ntrading_keys = true\n"
+        let trading = match case {
+            "trading" => "[projects.demo]\ntrading_keys = true\n",
+            // Exact paths of one repo folder; another folder's list does not count.
+            "allowlist" => "[projects.demo.audit_allow]\nexample = ['secret/.env']\n",
+            "allowlist-other-repo" => "[projects.demo.audit_allow]\nother = ['secret/.env']\n",
+            _ => "",
+        };
+        let worker_repos = if case == "multi" {
+            format!("{slug} = ['/worker/inbox', '/worker/example']")
         } else {
-            ""
+            format!("{slug} = '/worker/example'")
         };
         let fleet = format!(
-            "{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\ndemo = '/worker/example'\n{trading}"
+            "{swarm}[swarm.workers.w1]\nslots = 1\n[swarm.workers.w1.repos]\n{worker_repos}\n{trading}"
         );
         std::fs::write(ctx.config_dir.join("fleet.toml"), fleet).unwrap();
         if matches!(case, "full" | "explicit" | "machine-id") {
@@ -5247,16 +5276,25 @@ fn credential_placement_runs_through_thread_start() {
         );
         w.runner
             .on("rev-parse --show-toplevel", ok(repo.to_str().unwrap()));
+        if case == "local" {
+            // A repository with no origin: its local main is published.
+            w.runner.on(
+                "remote get-url origin",
+                fail(2, "error: No such remote 'origin'"),
+            );
+        }
         w.runner
             .on("remote get-url origin", ok("git@example.invalid:app.git"));
         w.runner.on("fetch", ok(""));
         w.runner.on(
             "log --full-history",
-            ok(if case == "publish" {
-                "secret/.env\0"
-            } else {
-                "README.md\0"
-            }),
+            ok(
+                if matches!(case, "publish" | "allowlist" | "allowlist-other-repo") {
+                    "secret/.env\0"
+                } else {
+                    "README.md\0"
+                },
+            ),
         );
         w.runner.on("push", ok(""));
         w.runner.on("git config --get core.bare", ok(""));
@@ -5266,28 +5304,47 @@ fn credential_placement_runs_through_thread_start() {
             wt = wt.display(),
         )));
         let credentials = match case {
-            "default" => crate::thread::Credentials::Maybe,
-            "required" => crate::thread::Credentials::Required,
+            "default" | "prefer" => crate::thread::Credentials::Maybe,
+            "required" | "prefer-required" => crate::thread::Credentials::Required,
             _ => crate::thread::Credentials::None,
         };
-        let worker = matches!(case, "worker" | "explicit" | "machine-id");
+        let worker = matches!(
+            case,
+            "worker"
+                | "explicit"
+                | "machine-id"
+                | "prefer"
+                | "kaiba-allowed"
+                | "live-word"
+                | "local"
+                | "allowlist"
+                | "multi"
+        );
         let result = threads::start(
             &ctx,
-            "demo",
+            slug,
             StartArgs {
                 title: "Check tests".into(),
-                repo: Some(if matches!(case, "explicit" | "machine-id" | "inherited") {
-                    "/worker/example".into()
-                } else {
-                    repo.to_string_lossy().into_owned()
-                }),
+                repo: Some(
+                    if matches!(
+                        case,
+                        "explicit" | "machine-id" | "inherited" | "never-explicit"
+                    ) {
+                        "/worker/example".into()
+                    } else {
+                        repo.to_string_lossy().into_owned()
+                    },
+                ),
                 machine: match case {
-                    "explicit" | "inherited" => Some("w1".into()),
+                    "explicit" | "inherited" | "never-explicit" => Some("w1".into()),
                     "machine-id" => Some("test-uuid".into()),
                     "home" => Some("home".into()),
                     _ => None,
                 },
-                explicit_machine: matches!(case, "explicit" | "machine-id" | "home"),
+                explicit_machine: matches!(
+                    case,
+                    "explicit" | "machine-id" | "home" | "never-explicit"
+                ),
                 credentials,
                 fleet_config: None,
                 profile: None,
@@ -5295,6 +5352,8 @@ fn credential_placement_runs_through_thread_start() {
                 base: None,
                 task: if matches!(case, "keywords" | "explicit" | "machine-id" | "inherited") {
                     "Document mainnet terminology".into()
+                } else if case == "live-word" {
+                    "Check the live Dash preview".into()
                 } else {
                     "Run tests".into()
                 },
@@ -5302,6 +5361,12 @@ fn credential_placement_runs_through_thread_start() {
         );
         if case == "frozen" {
             assert!(result.unwrap_err().to_string().contains("paused"));
+            continue;
+        }
+        if case == "never-explicit" {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("worker = never"), "{case}: {error}");
+            assert_eq!(w.runner.count(" push "), 0, "{case}");
             continue;
         }
         let record = result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
@@ -5315,7 +5380,9 @@ fn credential_placement_runs_through_thread_start() {
             "excluded" => "excluded",
             "trading" => "trading-key",
             "keywords" | "inherited" => "mentions \"mainnet\"",
-            "publish" => "blocked paths: \"secret/.env\"",
+            "publish" | "allowlist-other-repo" => "blocked paths: \"secret/.env\"",
+            "never" => "worker = never",
+            "kaiba" => "worker = never",
             _ => "",
         };
         assert!(
@@ -5332,6 +5399,48 @@ fn credential_placement_runs_through_thread_start() {
         }
         if worker {
             assert_eq!(record.base, "1111111111111111111111111111111111111111");
+            assert_eq!(record.repo, "/worker/example", "{case}");
+            let pushed = w
+                .runner
+                .calls
+                .borrow()
+                .iter()
+                .find(|c| c.display().contains(" push "))
+                .unwrap()
+                .display();
+            assert!(
+                pushed.contains("test-worker:/worker/example"),
+                "{case}: {pushed}"
+            );
+            // Even --machine w1 runs the project's own thread profile, not
+            // the worker's default.
+            let resolved = w
+                .runner
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| c.display().contains("profile resolve"))
+                .map(|c| c.display())
+                .collect::<Vec<_>>();
+            assert!(
+                !resolved.is_empty()
+                    && resolved
+                        .iter()
+                        .all(|c| c.contains("profile resolve -- qwen-local")),
+                "{case}: {resolved:?}"
+            );
+            if case == "local" {
+                assert_eq!(record.origin, "", "{case}");
+                assert!(pushed.ends_with(":refs/remotes/origin/main"), "{pushed}");
+                assert_eq!(w.runner.count("symbolic-ref"), 0, "{case}");
+                assert_eq!(
+                    w.runner.count(" fetch "),
+                    0,
+                    "{case}: nothing to fetch without origin"
+                );
+            } else {
+                assert_eq!(record.origin, "git@example.invalid:app.git", "{case}");
+            }
             let calls = w.runner.calls.borrow();
             let brief = calls
                 .iter()
@@ -5343,6 +5452,8 @@ fn credential_placement_runs_through_thread_start() {
             assert!(
                 brief.contains(if matches!(case, "explicit" | "machine-id") {
                     "Document mainnet terminology"
+                } else if case == "live-word" {
+                    "Check the live Dash preview"
                 } else {
                     "Run tests"
                 })

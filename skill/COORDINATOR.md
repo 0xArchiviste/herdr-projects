@@ -49,7 +49,7 @@ hp thread start <slug> --title "<short title>" --repo <path> --credentials maybe
 TASK
 ```
 
-Choose `--credentials none` when the task needs only the repo, public network, tests or builds. Use `maybe` if unsure and `required` when needed. Never use `none` for trading keys, wallets, exchange/API accounts, the user's logins, Windows-only resources or live services at home.
+Choose `--credentials none` when the task needs only the repo, public network, tests or builds. Use `maybe` if unsure and `required` when needed. Never use `none` for trading keys, wallets, exchange/API accounts, the user's logins, Windows-only resources or live services at home. `worker=` in `hp context` is the project's setting: `allowed` sends only `none` threads to the worker, `prefer` also sends `maybe` threads, `never` keeps every thread home.
 
 - Leave out `--repo` for a task with no repository (it runs as a tab in the project workspace).
 - `--kind tab` runs a task that has a repo as a tab anyway (research, reading); `--kind checkout` runs it on the repo's main checkout instead of a worktree. Worktree is the default with a repo, not the rule.

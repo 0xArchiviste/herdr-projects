@@ -215,10 +215,30 @@ pub fn start(ctx: &Ctx, slug: &str, args: StartArgs) -> Result<Thread> {
         .and_then(|machine| remote::saved_label(ctx.runner, &ctx.env.herdr_bin(), machine));
     let requested_machine = machine_label.as_deref().or(requested_machine);
     let explicit_worker = requested_machine == Some(swarm::WORKER) && args.explicit_machine;
-    let try_worker = explicit_worker
-        || (args.credentials == Credentials::None
-            && matches!(requested_machine, None | Some(swarm::WORKER)));
+    let policy = settings.worker_policy(slug);
+    let worker_machine = matches!(requested_machine, None | Some(swarm::WORKER));
+    if policy == project::WorkerPolicy::Never
+        && (explicit_worker || requested_machine == Some(swarm::WORKER))
+    {
+        bail!(
+            "cannot place thread on {}: `{slug}` is set to worker = never",
+            swarm::WORKER
+        );
+    }
+    let credentials_fit = match policy {
+        project::WorkerPolicy::Never => false,
+        project::WorkerPolicy::Allowed => args.credentials == Credentials::None,
+        project::WorkerPolicy::Prefer => args.credentials != Credentials::Required,
+    };
+    let try_worker = explicit_worker || (credentials_fit && worker_machine);
     let mut placement_reason = String::new();
+    if policy == project::WorkerPolicy::Never
+        && args.credentials == Credentials::None
+        && requested_machine.is_none()
+    {
+        placement_reason =
+            format!("w1 placement skipped: `{slug}` is set to worker = never. Running at home.");
+    }
     let mut worker_lock = None;
     let worker = if try_worker {
         match swarm::lock(&ctx.root).and_then(|lock| {

@@ -155,7 +155,58 @@ pub struct Settings {
     pub nudge: bool,
     /// Silences every notification for the project except errors.
     pub mute: bool,
+    /// Whether threads may run on the swarm worker: `allowed`, `never` or
+    /// `prefer`. Unset is `allowed`, except `never` for a `kaiba-*` project
+    /// (trading keys); see [`Settings::worker_policy`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub worker: String,
     pub repos: Vec<Repo>,
+}
+
+/// Whether a project's threads may run on the swarm worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerPolicy {
+    /// Only threads started with `--credentials none`.
+    Allowed,
+    /// No thread, not even one started with `--machine w1`.
+    Never,
+    /// Every thread that is not `--credentials required`.
+    Prefer,
+}
+
+impl WorkerPolicy {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "allowed" => Some(Self::Allowed),
+            "never" => Some(Self::Never),
+            "prefer" => Some(Self::Prefer),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Never => "never",
+            Self::Prefer => "prefer",
+        }
+    }
+}
+
+impl Settings {
+    /// The `worker` setting in effect: a `kaiba-*` project holds trading
+    /// keys and stays home unless its PROJECT.md says otherwise, and a value
+    /// this binary does not know keeps threads home.
+    pub fn worker_policy(&self, slug: &str) -> WorkerPolicy {
+        if self.worker.is_empty() {
+            return if slug.starts_with("kaiba-") {
+                WorkerPolicy::Never
+            } else {
+                WorkerPolicy::Allowed
+            };
+        }
+        WorkerPolicy::parse(&self.worker).unwrap_or(WorkerPolicy::Never)
+    }
 }
 
 impl Default for Settings {
@@ -172,6 +223,7 @@ impl Default for Settings {
             // merges with half-typed text (docs/herdr-notes.md, stage 2).
             nudge: true,
             mute: false,
+            worker: String::new(),
             repos: Vec::new(),
         }
     }

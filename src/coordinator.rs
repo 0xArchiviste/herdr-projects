@@ -694,13 +694,14 @@ pub fn digest(ctx: &Ctx, project: &Project, prefix: &str) -> Result<(String, Vec
             );
             let _ = writeln!(
                 out,
-                "Settings: coordinator_profile={} thread_profile={} max_parallel_threads={} auto_resolve_days={} nudge={} mute={}",
+                "Settings: coordinator_profile={} thread_profile={} max_parallel_threads={} auto_resolve_days={} nudge={} mute={} worker={}",
                 settings.coordinator_profile,
                 settings.thread_profile,
                 settings.max_parallel_threads,
                 settings.auto_resolve_days,
                 settings.nudge,
-                settings.mute
+                settings.mute,
+                settings.worker_policy(&project.slug).as_str()
             );
             out.push_str(&crate::profiles::context_text(ctx, project, &settings));
             out.push_str(&crate::assign::context_line(ctx, project));
