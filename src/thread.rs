@@ -430,6 +430,10 @@ fn brief_header(input: &BriefInput) -> String {
     out
 }
 
+/// A worker thread's way to files and credentials that stay on home
+/// (herdr-dash's grant broker answers).
+pub const GRANT_GUIDANCE: &str = "\n# Files and credentials from home\n\nHome's files and credentials are not copied here. If the task needs one, ask home: `herdr-projects grant request file <absolute path on home> --reason '<why>'` or `herdr-projects grant request credential <name> --reason '<why>'`. Home decides by fixed rules or asks the user. On a grant the command prints the path of a copy only you can read, removed when the grant expires or this thread resolves. Exit 1 means refused: do not ask again for the same thing. Exit 3 means the user has not answered yet: carry on with other work and check later with `herdr-projects grant status <id>`. Never copy a granted file or credential into the repository, the report or the library.\n";
+
 pub fn compose_brief(input: &BriefInput) -> String {
     let mut brief = brief_header(input);
     brief.push('\n');
@@ -473,6 +477,7 @@ pub fn compose_brief(input: &BriefInput) -> String {
         brief.push_str("`herdr-projects` is installed on this machine; your reports there are what the user sees as your progress.\n\n");
         brief.push_str(&crate::progress::guidance("herdr-projects", None));
         brief.push('\n');
+        brief.push_str(GRANT_GUIDANCE);
     } else {
         brief.push_str(&crate::progress::guidance(input.report_prefix, None));
         brief.push('\n');
@@ -1673,6 +1678,13 @@ mod tests {
         );
         assert!(fresh.contains("installed on this machine"), "{fresh}");
         assert!(!fresh.contains("if that command exists"), "{fresh}");
+        // Only a worker thread learns how to ask home for files and
+        // credentials: a home thread reads them where they are.
+        assert!(
+            fresh.contains("herdr-projects grant request credential <name>"),
+            "{fresh}"
+        );
+        assert!(!brief.contains("grant request"), "{brief}");
     }
 
     #[test]

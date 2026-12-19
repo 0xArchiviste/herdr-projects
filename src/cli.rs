@@ -279,6 +279,11 @@ enum Command {
     Startup,
     /// Remove exactly what `configure` added
     Unconfigure,
+    /// Ask home for a file or a named credential (run by a thread on a worker)
+    Grant {
+        #[command(subcommand)]
+        command: GrantCommand,
+    },
     /// Report your progress (run by an agent in its own Herdr pane)
     Report {
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100), required_unless_present = "unknown", conflicts_with = "unknown")]
@@ -605,6 +610,32 @@ enum SafetyCommand {
 }
 
 #[derive(Subcommand)]
+enum GrantCommand {
+    /// Ask for a file on home (absolute path, or ~/...) or a named credential.
+    /// Prints the granted file's path (exit 0); exit 1: refused; exit 3: the
+    /// user has not answered yet (check later with `grant status <id>`)
+    Request {
+        #[arg(value_parser = ["file", "credential"])]
+        kind: String,
+        /// The file's path on home, or the credential's name
+        name: String,
+        /// Why the task needs it (home and the user read it)
+        #[arg(long)]
+        reason: String,
+        /// Seconds to wait for an answer
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+    },
+    /// Home's answer to an earlier request
+    Status {
+        id: String,
+        /// Seconds to wait for an answer
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+    },
+}
+
+#[derive(Subcommand)]
 enum TickerCommand {
     /// Start the ticker if it is not running (does nothing when there are no projects)
     Start,
@@ -694,6 +725,18 @@ pub fn apply_profile_args(ctx: &Ctx, args: &[String]) -> Result<String> {
 
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
+    // Grants need no projects root: on a worker there is none.
+    if let Command::Grant { command } = &cli.command {
+        return match command {
+            GrantCommand::Request {
+                kind,
+                name,
+                reason,
+                wait,
+            } => crate::grant::request(kind, name, reason, *wait),
+            GrantCommand::Status { id, wait } => crate::grant::status(id, *wait),
+        };
+    }
     let env = Env::from_process()?;
     let config_dir = env.config_dir();
     let root = paths::resolve_root(cli.root.as_deref(), &env, &config_dir)?;
@@ -1195,6 +1238,7 @@ pub fn run() -> Result<()> {
             crate::setup::reload_config(&ctx);
             Ok(())
         }
+        Command::Grant { .. } => unreachable!("handled before the root is resolved"),
         Command::Report {
             percent,
             unknown: _,
