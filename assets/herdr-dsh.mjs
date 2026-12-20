@@ -180,6 +180,10 @@ export function resolveDsh(opts, env = process.env) {
   if (opts.dsh) return opts.dsh;
   if (env.HERDR_DSH_BIN) return env.HERDR_DSH_BIN;
   const data = env.XDG_DATA_HOME ?? join(env.HOME ?? homedir(), ".local", "share");
+  // bin/dsh: an optional launcher in the private install that runs dsh under
+  // a pinned Node, for machines whose default Node is older than dsh needs.
+  const launcher = join(data, "herdr-dsh", "bin", "dsh");
+  if (existsSync(launcher)) return launcher;
   const local = join(data, "herdr-dsh", "node_modules", ".bin", "dsh");
   return existsSync(local) ? local : "dsh";
 }

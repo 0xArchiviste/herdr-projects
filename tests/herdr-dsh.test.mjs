@@ -7,10 +7,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createServer as createHttp } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { App, buildOverlay, parseArgs, parseJsonc, resolveKey } from "../assets/herdr-dsh.mjs";
+import { App, buildOverlay, parseArgs, parseJsonc, resolveDsh, resolveKey } from "../assets/herdr-dsh.mjs";
 
 const SID = "session-11111111-2222-3333-4444-555555555555";
 
@@ -194,6 +195,23 @@ test("arguments, overlay and OpenCode provider reuse", async (t) => {
   const builtin = buildOverlay({ model: "deepseek/deepseek-v4-flash" }, {}, {});
   assert.ok(!builtin.routed);
   assert.deepEqual(builtin.entries.at(-1).config, { provider: "deepseek", model: "deepseek-v4-flash" });
+});
+
+test("a private install's bin/dsh launcher wins, so a machine can pin dsh's Node", () => {
+  const data = mkdtempSync(join(tmpdir(), "herdr-dsh-data-"));
+  const env = { HOME: "/nonexistent", XDG_DATA_HOME: data };
+  assert.equal(resolveDsh({}, env), "dsh");
+  const modules = join(data, "herdr-dsh", "node_modules", ".bin");
+  mkdirSync(modules, { recursive: true });
+  writeFileSync(join(modules, "dsh"), "");
+  assert.equal(resolveDsh({}, env), join(modules, "dsh"));
+  const launcher = join(data, "herdr-dsh", "bin", "dsh");
+  mkdirSync(dirname(launcher), { recursive: true });
+  writeFileSync(launcher, "");
+  assert.equal(resolveDsh({}, env), launcher);
+  assert.equal(resolveDsh({}, { ...env, HERDR_DSH_BIN: "/x/dsh" }), "/x/dsh");
+  assert.equal(resolveDsh({ dsh: "/y/dsh" }, env), "/y/dsh");
+  rmSync(data, { recursive: true, force: true });
 });
 
 test("real dsh: one turn and a resume against a mock OpenAI endpoint", { skip: !process.env.HERDR_DSH_E2E_DSH }, async (t) => {
