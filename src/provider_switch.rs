@@ -163,7 +163,7 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             .context("the worker did not resolve its launch arguments")?;
         (profile.name, profile.agent, args, profile.remote_args)
     };
-    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode");
+    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode" | "dsh");
     if !request.from_profile.is_empty() {
         let recorded = record
             .as_ref()
@@ -179,7 +179,7 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             );
         }
     } else if !supported(&kind) || !supported(&request.source) || kind == request.source {
-        bail!("choose a different Claude, Codex or OpenCode profile");
+        bail!("choose a different Claude, Codex, OpenCode or DeepSeek Harness profile");
     }
     if !request.destination.is_empty() && kind != request.destination {
         bail!("the chosen profile resolves to a different provider on this machine");

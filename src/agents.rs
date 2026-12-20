@@ -1,8 +1,9 @@
-//! What the binary knows about Herdr agent kinds: the 24 kinds `agent start`
-//! accepts and the per-kind resume arguments from Herdr's session-state page
+//! What the binary knows about Herdr agent kinds: the 25 kinds `agent start`
+//! accepts (Herdr's 24 plus `dsh`, which our Herdr fork adds: DeepSeek Harness
+//! through its `herdr-dsh` terminal front-end) and the per-kind resume arguments from Herdr's session-state page
 //! (herdr.dev, "Native agent session restore", 0.9.1).
 
-pub const KINDS: [&str; 24] = [
+pub const KINDS: [&str; 25] = [
     "pi",
     "claude",
     "codex",
@@ -27,6 +28,7 @@ pub const KINDS: [&str; 24] = [
     "letta",
     "maki",
     "muse",
+    "dsh",
 ];
 
 pub fn is_kind(kind: &str) -> bool {
@@ -48,6 +50,7 @@ pub fn resume_args(kind: &str, id: &str) -> Option<Vec<String>> {
         "pi" | "opencode" | "kimi" | "kilo" => vec!["--session".into(), id.into()],
         "agy" | "letta" => vec!["--conversation".into(), id.into()],
         "mastracode" => vec!["--thread".into(), id.into()],
+        "dsh" => vec!["--session-id".into(), id.into()],
         _ => return None,
     };
     Some(args)
@@ -100,7 +103,9 @@ mod tests {
 
     #[test]
     fn agent_args_carry_only_a_model_flag() {
-        for kind in ["claude", "codex", "gemini", "opencode", "cursor", "copilot"] {
+        for kind in [
+            "claude", "codex", "gemini", "opencode", "cursor", "copilot", "dsh",
+        ] {
             for args in [
                 &["--model", "opus"][..],
                 &["--model=gpt-5.5"],
@@ -168,6 +173,11 @@ mod tests {
         assert_eq!(resume_args("claude", ""), None);
         assert_eq!(resume_args("claude", "--dangerous"), None);
         assert!(is_kind("claude") && !is_kind("chatgpt"));
-        assert_eq!(KINDS.len(), 24);
+        assert_eq!(
+            resume_args("dsh", "session-1f2e").unwrap(),
+            ["--session-id", "session-1f2e"]
+        );
+        assert!(is_kind("dsh"));
+        assert_eq!(KINDS.len(), 25);
     }
 }

@@ -95,7 +95,9 @@ pub const HARNESSES: [Harness; 5] = [
     },
 ];
 
-pub const AGENTS: [&str; 6] = ["claude", "codex", "droid", "gemini", "copilot", "opencode"];
+pub const AGENTS: [&str; 7] = [
+    "claude", "codex", "droid", "gemini", "copilot", "opencode", "dsh",
+];
 
 const OPENCODE_PLUGIN: &str = "opencode-plugin";
 const OPENCODE_PLUGIN_FILE: &str = "plugins/herdr-projects-progress.js";
@@ -109,6 +111,79 @@ fn opencode_home(env: &Env) -> PathBuf {
                 .unwrap_or_else(|| env.home.join(".config"))
                 .join("opencode")
         })
+}
+
+const DSH_FRONTEND: &str = "dsh-frontend";
+const DSH_CONFIG: &str = "dsh-config";
+
+/// herdr-dsh, the DeepSeek Harness pane front-end Herdr starts for kind `dsh`.
+fn dsh_frontend_path(env: &Env) -> PathBuf {
+    env.home.join(".local/bin/herdr-dsh")
+}
+
+/// herdr-dsh's config: the progress hook it runs before each turn.
+fn dsh_config_path(env: &Env) -> PathBuf {
+    env.var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env.home.join(".config"))
+        .join("herdr-dsh/config.json")
+}
+
+fn dsh_config(binary: &Path, root: &Path) -> String {
+    let hook = serde_json::json!({
+        "hook": [
+            binary.to_string_lossy(),
+            "--root",
+            root.to_string_lossy(),
+            "hook",
+            "--agent",
+            "dsh"
+        ]
+    });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&hook).unwrap_or_default()
+    )
+}
+
+/// A whole file this plugin owns (the OpenCode plugin, herdr-dsh and its
+/// config): written when absent or still ours, left alone once the user edits it.
+fn owned_file(
+    journal: &Journal,
+    file: PathBuf,
+    kind: &str,
+    after: String,
+    what: &str,
+    notes: &mut Vec<String>,
+    edits: &mut Vec<(PathBuf, Owned)>,
+) {
+    let key = file.to_string_lossy().into_owned();
+    let owned = journal.get(&key);
+    match read(&file) {
+        Ok(Some(text)) if !owned.is_some_and(|entry| entry.kind == kind && entry.after == text) => {
+            notes.push(format!(
+                "{}: existing {what} belongs to the user or was edited; left alone",
+                file.display()
+            ))
+        }
+        Ok(before) => {
+            if before.as_deref() == Some(after.as_str()) {
+                notes.push(format!("{}: {what} already in place", file.display()));
+            } else {
+                notes.push(format!("{}: writing the {what}", file.display()));
+                edits.push((
+                    file,
+                    Owned {
+                        before,
+                        after,
+                        kind: kind.into(),
+                        command: None,
+                    },
+                ));
+            }
+        }
+        Err(error) => notes.push(format!("{}: {error:#}", file.display())),
+    }
 }
 
 fn opencode_plugin(binary: &Path, root: &Path) -> String {
@@ -398,6 +473,19 @@ pub fn harness_installed(
     if agent == "opencode" {
         return opencode_home(env).is_dir();
     }
+    // DeepSeek Harness: its home, or the private install herdr-dsh uses.
+    if agent == "dsh" {
+        let data = env
+            .var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env.home.join(".local/share"));
+        return env
+            .var("DSH_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env.home.join(".dsh"))
+            .is_dir()
+            || data.join("herdr-dsh").is_dir();
+    }
     let file = hook_file(env, agent, claude_home, codex_home);
     let depth = harness(agent).map_or(1, |h| h.file.split('/').count());
     file.ancestors().nth(depth).is_some_and(Path::is_dir)
@@ -583,6 +671,26 @@ pub fn configure(ctx: &Ctx, options: &ConfigureOptions) -> Result<Vec<String>> {
             Err(error) => notes.push(format!("{}: {error:#}", file.display())),
         }
     }
+    if options.hooks && clients.iter().any(|client| client == "dsh") {
+        owned_file(
+            &journal,
+            dsh_frontend_path(ctx.env),
+            DSH_FRONTEND,
+            include_str!("../assets/herdr-dsh.mjs").to_string(),
+            "herdr-dsh front-end",
+            &mut notes,
+            &mut edits,
+        );
+        owned_file(
+            &journal,
+            dsh_config_path(ctx.env),
+            DSH_CONFIG,
+            dsh_config(&binary, &ctx.root),
+            "herdr-dsh progress hook config",
+            &mut notes,
+            &mut edits,
+        );
+    }
     let mut links: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     if let Some(source) = &options.skill {
         let mut seen = Vec::new();
@@ -753,6 +861,10 @@ pub fn configure(ctx: &Ctx, options: &ConfigureOptions) -> Result<Vec<String>> {
             }
             return Err(error);
         }
+        if edit.kind == DSH_FRONTEND {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        }
     }
     for (link, source) in &links {
         let Some(source) = source else { continue };
@@ -786,14 +898,22 @@ pub fn unconfigure(ctx: &Ctx) -> Result<Vec<String>> {
             remaining.remove(key);
             continue;
         }
-        if owned.kind == OPENCODE_PLUGIN {
+        if matches!(
+            owned.kind.as_str(),
+            OPENCODE_PLUGIN | DSH_FRONTEND | DSH_CONFIG
+        ) {
+            let what = match owned.kind.as_str() {
+                OPENCODE_PLUGIN => "OpenCode progress plugin",
+                DSH_FRONTEND => "herdr-dsh front-end",
+                _ => "herdr-dsh config",
+            };
             match read(path) {
                 Ok(Some(text)) if text == owned.after => {
                     std::fs::remove_file(path)?;
-                    notes.push(format!("{key}: OpenCode progress plugin removed"));
+                    notes.push(format!("{key}: {what} removed"));
                 }
                 Ok(None) => notes.push(format!("{key}: already gone")),
-                _ => notes.push(format!("{key}: OpenCode plugin was changed; left alone")),
+                _ => notes.push(format!("{key}: {what} was changed; left alone")),
             }
             remaining.remove(key);
             continue;
@@ -1170,6 +1290,85 @@ mod tests {
             "// Herdr state plugin\n"
         );
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "{}\n");
+    }
+
+    #[test]
+    fn dsh_configure_installs_an_executable_front_end_and_its_hook_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let xdg = home.path().join("config");
+        let env = Env::for_test(home.path(), &[("XDG_CONFIG_HOME", xdg.to_str().unwrap())]);
+        let runner = crate::runner::fake::FakeRunner::new();
+        let ctx = Ctx {
+            env: &env,
+            root: home.path().join("projects"),
+            config_dir: home.path().join("hp"),
+            runner: &runner,
+            detached_ticker: false,
+        };
+        let options = ConfigureOptions {
+            clients: vec![],
+            claude_home: None,
+            codex_home: None,
+            dry_run: false,
+            hooks: true,
+            sidebar: false,
+            key: None,
+            herdr_config: None,
+            skill: None,
+        };
+        let frontend = home.path().join(".local/bin/herdr-dsh");
+        let config = xdg.join("herdr-dsh/config.json");
+        // Not chosen while no DeepSeek Harness home exists.
+        configure(&ctx, &options).unwrap();
+        assert!(!frontend.exists());
+
+        std::fs::create_dir_all(home.path().join(".dsh")).unwrap();
+        configure(&ctx, &options).unwrap();
+        let script = std::fs::read_to_string(&frontend).unwrap();
+        assert!(script.starts_with("#!/usr/bin/env node"));
+        assert_eq!(
+            std::fs::metadata(&frontend).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let hook: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let hook: Vec<&str> = hook["hook"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &hook[1..],
+            [
+                "--root",
+                ctx.root.to_str().unwrap(),
+                "hook",
+                "--agent",
+                "dsh"
+            ]
+        );
+        assert!(
+            configure(&ctx, &options)
+                .unwrap()
+                .iter()
+                .any(|n| n.contains("herdr-dsh front-end already in place"))
+        );
+
+        unconfigure(&ctx).unwrap();
+        assert!(!frontend.exists() && !config.exists());
+
+        // A front-end the user replaced is theirs.
+        std::fs::create_dir_all(frontend.parent().unwrap()).unwrap();
+        std::fs::write(&frontend, "#!/bin/sh\n").unwrap();
+        assert!(
+            configure(&ctx, &options)
+                .unwrap()
+                .iter()
+                .any(|n| n.contains("left alone"))
+        );
+        assert_eq!(std::fs::read_to_string(&frontend).unwrap(), "#!/bin/sh\n");
     }
 
     #[test]

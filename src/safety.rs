@@ -43,6 +43,8 @@ pub fn yolo_flags(kind: &str) -> Option<&'static [&'static str]> {
         "opencode" => &["--auto"],
         "copilot" => &["--allow-all-tools"],
         "amp" => &["--dangerously-allow-all"],
+        // DeepSeek Harness preset: no sandbox and approval `never`.
+        "dsh" => &["--permission-mode=danger-full-access"],
         "pi" => &[],
         _ => return None,
     })
@@ -479,6 +481,10 @@ mod tests {
         assert_eq!(yolo_flags("gemini").unwrap(), ["--yolo"]);
         assert!(yolo_flags("pi").unwrap().is_empty());
         assert_eq!(yolo_flags("kiro"), None);
+        assert_eq!(
+            yolo_flags("dsh").unwrap(),
+            ["--permission-mode=danger-full-access"]
+        );
         for kind in crate::agents::KINDS {
             for flag in yolo_flags(kind).unwrap_or_default() {
                 assert!(
