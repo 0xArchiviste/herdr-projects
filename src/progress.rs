@@ -500,7 +500,7 @@ pub fn hook(ctx: &Ctx, agent: &str) -> Result<()> {
     let harness = crate::setup::harness(agent);
     if let Some(harness) = harness {
         event = normalize(harness, event);
-    } else if agent != "opencode" {
+    } else if agent != "opencode" && agent != "dsh" {
         return Ok(());
     }
     if !eligible(&event) {

@@ -255,6 +255,9 @@ pub fn effort_values(agent: &str) -> Option<&'static [&'static str]> {
             "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
         ]),
         "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        // herdr-dsh sends it as the model's `reasoning_effort`; DeepSeek's own
+        // route offers low, high and max.
+        "dsh" => Some(&["off", "low", "medium", "high", "xhigh", "max"]),
         _ => None,
     }
 }
@@ -294,7 +297,9 @@ pub fn typed_args(agent: &str, model: &str, effort: &str) -> Result<Vec<String>>
             );
         }
         match agent {
-            "claude" | "copilot" => args.extend(["--effort".to_string(), effort.to_string()]),
+            "claude" | "copilot" | "dsh" => {
+                args.extend(["--effort".to_string(), effort.to_string()])
+            }
             "codex" => args.extend([
                 "-c".to_string(),
                 format!("model_reasoning_effort=\"{effort}\""),
@@ -419,6 +424,7 @@ pub fn executable(kind: &str) -> &str {
     match kind {
         "cursor" => "cursor-agent",
         "kiro" => "kiro-cli",
+        "dsh" => "herdr-dsh",
         other => other,
     }
 }
@@ -498,6 +504,13 @@ fn signed_in(env: &Env, kind: &str) -> bool {
                 home.join(".omp/agent/.env"),
                 home.join(".omp/.env"),
             ]) || any_var(&["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"])
+        }
+        // A model-less dsh profile runs on DeepSeek's own API. Profiles with a
+        // `provider/model` that names an OpenCode provider carry their own key,
+        // and `herdr-dsh --check` verifies those.
+        "dsh" => {
+            any_var(&["DEEPSEEK_API_KEY"])
+                || any_file(&[dir_of("DSH_HOME", ".dsh").join(".credentials.yaml")])
         }
         _ => true,
     }

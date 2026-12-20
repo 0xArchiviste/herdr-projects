@@ -248,6 +248,15 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<Vec<Line>> {
                 .collect();
             Some(rows)
         }
+        // herdr-dsh (DeepSeek Harness): `dsh ❯` above its labelled bottom rule
+        // (`──── <session id> ──`), continued until that rule.
+        "dsh" => {
+            let at = last(&|_, l| trimmed_starts(l, "dsh ❯"))?;
+            let end = (at + 1..lines.len()).find(|&i| is_labelled_rule(&lines[i]))?;
+            let mut rows = vec![after(&lines[at], '❯')?];
+            rows.extend(lines[at + 1..end].iter().cloned());
+            Some(rows)
+        }
         // The editor between the last two rules.
         "pi" => {
             let bottom = last(&|_, l| is_rule(l))?;
@@ -288,7 +297,7 @@ pub fn box_text(kind: &str, screen: &str) -> Option<String> {
 pub fn knows(kind: &str) -> bool {
     matches!(
         kind,
-        "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi"
+        "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "dsh"
     )
 }
 
@@ -315,7 +324,9 @@ mod tests {
 
     #[test]
     fn every_supported_kind_tells_an_empty_box_from_a_draft() {
-        for kind in ["claude", "codex", "cursor", "gemini", "opencode", "pi"] {
+        for kind in [
+            "claude", "codex", "cursor", "gemini", "opencode", "pi", "dsh",
+        ] {
             assert_eq!(
                 check(kind, &fixture(&format!("{kind}-empty"))),
                 Draft::Empty,

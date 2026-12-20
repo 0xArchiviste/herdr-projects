@@ -499,6 +499,12 @@ fn check_harness(runner: &dyn Runner, target: &str, profile: &ThreadProfile) -> 
         ),
         "claude" => "claude auth status".into(),
         "codex" => "codex login status".into(),
+        // herdr-dsh checks that dsh runs; the profile's own key travels with
+        // the worker's OpenCode provider table.
+        "dsh" => format!(
+            "command -v herdr-dsh >/dev/null && herdr-dsh --check >/dev/null && herdr-projects profile list --names | grep -Fx -- {}",
+            remote::quote(&profile.name)
+        ),
         _ => bail!("profile {} uses an unsupported worker agent", profile.name),
     };
     let out = remote::ssh(
