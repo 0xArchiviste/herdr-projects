@@ -515,7 +515,7 @@ export class App {
       case "session":
         if (event.sessionId && event.sessionId !== this.sessionId) {
           this.sessionId = event.sessionId;
-          report("pane.report_agent_session", { agent_session_id: this.sessionId }, this.env);
+          report("pane.report_agent_session", { agent_session_id: this.sessionId, session_start_source: "startup" }, this.env);
           this.render();
         }
         break;
@@ -556,10 +556,15 @@ export class App {
     process.stdout.on("resize", () => this.render());
     process.on("SIGTERM", () => this.exit(143));
     process.on("SIGHUP", () => this.exit(129));
-    this.print(dim(`herdr-dsh ${VERSION} · DeepSeek Harness · ${this.sessionId ? `resuming ${this.sessionId}` : "new session"} · /help`));
-    if (this.sessionId) report("pane.report_agent_session", { agent_session_id: this.sessionId }, this.env);
-    this.setState("idle");
+    this.announce();
     if (this.opts.prompt.length) { this.draft = this.opts.prompt.join(" "); this.submit(); }
+  }
+
+  announce() {
+    this.print(dim(`herdr-dsh ${VERSION} · DeepSeek Harness · ${this.sessionId ? `resuming ${this.sessionId}` : "new session"} · /help`));
+    // Herdr keeps a full-lifecycle session only with a recognised start source.
+    if (this.sessionId) report("pane.report_agent_session", { agent_session_id: this.sessionId, session_start_source: "resume" }, this.env);
+    this.setState("idle");
   }
 
   exit(code) {
