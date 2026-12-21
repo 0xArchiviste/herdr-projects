@@ -5489,6 +5489,7 @@ fn provider_switch_checks_live_state_and_primes_the_same_pane_once() {
         terminal: String::new(),
         idle_only: true,
         from_profile: String::new(),
+        resume_session: String::new(),
         handoff: "Continues thread t-0001".into(),
     };
     let switch = || crate::provider_switch::run(&world.ctx(), "demo", Some(&t.id), &opts);
@@ -5572,6 +5573,7 @@ fn provider_switch_checks_the_old_opencode_profile_before_replacing_it() {
         terminal: String::new(),
         idle_only: true,
         from_profile: "stale".into(),
+        resume_session: String::new(),
         handoff: "Continue the original task".into(),
     };
     assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
@@ -5653,6 +5655,7 @@ fn provider_switch_checks_the_old_claude_profile_before_replacing_it() {
         terminal: String::new(),
         idle_only: true,
         from_profile: "stale".into(),
+        resume_session: String::new(),
         handoff: "Continues the claude profile switch".into(),
     };
     assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
@@ -5692,4 +5695,199 @@ fn provider_switch_checks_the_old_claude_profile_before_replacing_it() {
     );
     assert!(crate::provider_switch::run(&ctx, "demo", Some(&t.id), &opts).is_err());
     assert_eq!(world.runner.count("agent start"), 1);
+}
+
+// Antigravity (agy) as a source and as a target: it leaves with `/exit` at
+// its empty composer, a fresh replacement gets the handoff, and an agy-to-agy
+// profile change can resume the conversation. A resume request across
+// harnesses is refused before any key reaches the pane.
+#[test]
+fn provider_switch_moves_agy_panes_both_ways_and_resumes_agy_conversations() {
+    let world = World::new();
+    let ctx = world.ctx();
+    let project = world.project("demo", "a.sock");
+    std::fs::create_dir_all(&ctx.config_dir).unwrap();
+    std::fs::write(
+        ctx.config_dir.join("config.toml"),
+        concat!(
+            "[profiles.agy-neon-medium]\nagent = 'agy'\nmodel = 'gemini-4-neon-medium'\n",
+            "[profiles.agy-neon-high]\nagent = 'agy'\nmodel = 'gemini-4-neon-high'\n",
+            "[profiles.qwen-local]\nagent = 'opencode'\nmodel = 'cerobi/qwen'\n",
+            "[profiles.claude]\nagent = 'claude'\nmodel = 'claude-opus-5-5'\n",
+        ),
+    )
+    .unwrap();
+    let t = world.thread(&project, world.home.path(), |t| {
+        t.profile = "agy-neon-medium".into();
+        t.agent = "agy".into();
+    });
+    let cwd = t.cwd.clone();
+    *world.panes.borrow_mut() = format!("[{}]", pane_json("w2", "w2:t1", "w2:p1", &cwd));
+    let as_kind = |kind: &str| {
+        agent_json("w2", "w2:t1", "w2:p1", &cwd, &t.agent_name, "idle").replace("claude", kind)
+    };
+    let agy_empty = include_str!("../tests/fixtures/prompt_box/agy-empty.ansi");
+    let args = |profile: &str, source: &str, from: &str, resume: &str| {
+        crate::provider_switch::SwitchArgs {
+            profile: profile.into(),
+            pane: "w2:p1".into(),
+            source: source.into(),
+            destination: String::new(),
+            session_id: String::new(),
+            terminal: String::new(),
+            idle_only: true,
+            from_profile: from.into(),
+            resume_session: resume.into(),
+            handoff: format!("Continue on {profile}"),
+        }
+    };
+    let agents = world.agents.clone();
+    world
+        .runner
+        .on("agent send-keys w2:p1 esc", ok(r#"{"result":{}}"#));
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent prompt w2:p1 /exit"),
+        move |_| {
+            *agents.borrow_mut() = "[]".into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    world.runner.on("pane process-info", ok(r#"{"result":{"process_info":{"shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42}]}}}"#));
+    world
+        .runner
+        .on("agent prompt w2:p1", ok(r#"{"result":{}}"#));
+    let start = |needle: &'static str, kind: &str, screen: &'static str| {
+        let new = as_kind(kind);
+        let (agents, shown) = (world.agents.clone(), world.screen.clone());
+        world.runner.on_fn(
+            move |cmd| cmd.display().contains("agent start") && cmd.display().contains(needle),
+            move |_| {
+                *agents.borrow_mut() = format!("[{new}]");
+                *shown.borrow_mut() = screen.into();
+                Ok(ok(&format!(r#"{{"result":{{"agent":{new}}}}}"#)))
+            },
+        );
+    };
+
+    // agy → OpenCode: `/exit`, then a fresh OpenCode agent gets the handoff.
+    *world.agents.borrow_mut() = format!("[{}]", as_kind("agy"));
+    *world.screen.borrow_mut() = agy_empty.into();
+    start(
+        "cerobi/qwen",
+        "opencode",
+        include_str!("../tests/fixtures/prompt_box/opencode-empty-session.ansi"),
+    );
+    // Resuming is for the same harness only: refused before any key is sent.
+    let err = crate::provider_switch::run(
+        &ctx,
+        "demo",
+        Some(&t.id),
+        &args(
+            "qwen-local",
+            "agy",
+            "agy-neon-medium",
+            "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+        ),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("same harness"), "{err:#}");
+    assert_eq!(world.runner.count("agent send-keys"), 0);
+    crate::provider_switch::run(
+        &ctx,
+        "demo",
+        Some(&t.id),
+        &args("qwen-local", "agy", "", ""),
+    )
+    .unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!(
+        (after.profile.as_str(), after.agent.as_str()),
+        ("qwen-local", "opencode")
+    );
+    assert_eq!(world.runner.count("agent prompt w2:p1 /exit"), 1);
+    assert_eq!(
+        world
+            .runner
+            .count("agent prompt w2:p1 Continue on qwen-local"),
+        1
+    );
+
+    // Claude → agy: the replacement's empty agy composer is recognized
+    // before the handoff goes in.
+    thread::update(&project, &t.id, |t| {
+        t.profile = "claude".into();
+        t.agent = "claude".into();
+    })
+    .unwrap();
+    *world.agents.borrow_mut() = format!("[{}]", as_kind("claude"));
+    *world.screen.borrow_mut() =
+        include_str!("../tests/fixtures/prompt_box/claude-empty.ansi").into();
+    start("gemini-4-neon-medium", "agy", agy_empty);
+    crate::provider_switch::run(
+        &ctx,
+        "demo",
+        Some(&t.id),
+        &args("agy-neon-medium", "claude", "", ""),
+    )
+    .unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!(
+        (after.profile.as_str(), after.agent.as_str()),
+        ("agy-neon-medium", "agy")
+    );
+    assert_eq!(
+        world
+            .runner
+            .count("agent prompt w2:p1 Continue on agy-neon-medium"),
+        1
+    );
+
+    // agy → agy, another model: the conversation resumes with
+    // `--conversation <id>` and still gets the handoff.
+    *world.agents.borrow_mut() = format!("[{}]", as_kind("agy"));
+    *world.screen.borrow_mut() = agy_empty.into();
+    start(
+        "--conversation 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+        "agy",
+        agy_empty,
+    );
+    assert!(
+        crate::provider_switch::run(
+            &ctx,
+            "demo",
+            Some(&t.id),
+            &args("agy-neon-high", "agy", "agy-neon-medium", "--model"),
+        )
+        .is_err()
+    );
+    crate::provider_switch::run(
+        &ctx,
+        "demo",
+        Some(&t.id),
+        &args(
+            "agy-neon-high",
+            "agy",
+            "agy-neon-medium",
+            "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+        ),
+    )
+    .unwrap();
+    let after = thread::load(&project, &t.id).unwrap();
+    assert_eq!(
+        (after.profile.as_str(), after.agent.as_str()),
+        ("agy-neon-high", "agy")
+    );
+    assert_eq!(
+        world
+            .runner
+            .count("--conversation 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"),
+        1
+    );
+    assert_eq!(
+        world
+            .runner
+            .count("agent prompt w2:p1 Continue on agy-neon-high"),
+        1
+    );
+    assert_eq!(world.runner.count("agent start"), 3);
 }

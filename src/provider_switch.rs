@@ -30,6 +30,11 @@ pub struct Target {
     /// Allow an idle same-harness profile change only from this recorded profile.
     #[arg(long, requires = "idle_only")]
     pub from_profile: Option<String>,
+    /// Resume this native session of the same harness in the replacement
+    /// (an idle profile change, e.g. agy's `--conversation <id>`); the
+    /// handoff is still delivered. Without it the replacement starts fresh.
+    #[arg(long, requires = "from_profile")]
+    pub resume_session: Option<String>,
 }
 
 pub struct SwitchArgs {
@@ -41,6 +46,7 @@ pub struct SwitchArgs {
     pub terminal: String,
     pub idle_only: bool,
     pub from_profile: String,
+    pub resume_session: String,
     pub handoff: String,
 }
 
@@ -55,6 +61,7 @@ impl Target {
             terminal,
             idle_only,
             from_profile,
+            resume_session,
         } = self;
         SwitchArgs {
             profile,
@@ -65,9 +72,19 @@ impl Target {
             terminal,
             idle_only,
             from_profile: from_profile.unwrap_or_default(),
+            resume_session: resume_session.unwrap_or_default(),
             handoff,
         }
     }
+}
+
+/// A native session id as harnesses print them: a UUID or a similar token.
+fn valid_session_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
 fn matches_composer(herdr: &Herdr<'_>, agent: &Agent) -> Result<()> {
@@ -163,7 +180,7 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             .context("the worker did not resolve its launch arguments")?;
         (profile.name, profile.agent, args, profile.remote_args)
     };
-    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode" | "dsh");
+    let supported = |kind: &str| matches!(kind, "claude" | "codex" | "opencode" | "dsh" | "agy");
     if !request.from_profile.is_empty() {
         let recorded = record
             .as_ref()
@@ -179,12 +196,21 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             );
         }
     } else if !supported(&kind) || !supported(&request.source) || kind == request.source {
-        bail!("choose a different Claude, Codex, OpenCode or DeepSeek Harness profile");
+        bail!(
+            "choose a different Claude, Codex, OpenCode, DeepSeek Harness or Antigravity profile"
+        );
     }
     if !request.destination.is_empty() && kind != request.destination {
         bail!("the chosen profile resolves to a different provider on this machine");
     }
-    let args = safety.launch_args(&kind, &launch_args);
+    let mut args = safety.launch_args(&kind, &launch_args);
+    if !request.resume_session.is_empty() {
+        // Only the same harness can resume its own session.
+        let resume = crate::agents::resume_args(&kind, &request.resume_session)
+            .filter(|_| kind == request.source && valid_session_id(&request.resume_session))
+            .context("resume_session: not a session this profile's harness can resume")?;
+        args.extend(resume);
+    }
     let herdr =
         Herdr::new(ctx.env.herdr_bin(), &coordinator.socket, ctx.runner).on_machine(machine);
     let old_agent = || -> Result<Agent> {

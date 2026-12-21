@@ -32,6 +32,9 @@ struct Cell {
     dim: bool,
     reverse: bool,
     bg: String,
+    /// The foreground colour's SGR parameters (`90`, `38;5;8`), empty for
+    /// the default colour.
+    fg: String,
 }
 
 type Line = Vec<Cell>;
@@ -41,11 +44,11 @@ fn text(line: &[Cell]) -> String {
 }
 
 /// Screen text with SGR styling into cells. Other escape sequences are
-/// skipped; only dim, reverse and the background colour are kept.
+/// skipped; only dim, reverse and the two colours are kept.
 fn parse(screen: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut line = Line::new();
-    let (mut dim, mut reverse, mut bg) = (false, false, String::new());
+    let (mut dim, mut reverse, mut bg, mut fg) = (false, false, String::new(), String::new());
     let mut chars = screen.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
@@ -65,7 +68,7 @@ fn parse(screen: &str) -> Vec<Line> {
                     params.push(c);
                 }
                 if last == 'm' {
-                    sgr(&params, &mut dim, &mut reverse, &mut bg);
+                    sgr(&params, &mut dim, &mut reverse, &mut bg, &mut fg);
                 }
             }
             '\n' => lines.push(std::mem::take(&mut line)),
@@ -76,6 +79,7 @@ fn parse(screen: &str) -> Vec<Line> {
                 dim,
                 reverse,
                 bg: bg.clone(),
+                fg: fg.clone(),
             }),
         }
     }
@@ -85,7 +89,7 @@ fn parse(screen: &str) -> Vec<Line> {
     lines
 }
 
-fn sgr(params: &str, dim: &mut bool, reverse: &mut bool, bg: &mut String) {
+fn sgr(params: &str, dim: &mut bool, reverse: &mut bool, bg: &mut String, fg: &mut String) {
     let codes: Vec<&str> = if params.is_empty() {
         vec!["0"]
     } else {
@@ -98,24 +102,32 @@ fn sgr(params: &str, dim: &mut bool, reverse: &mut bool, bg: &mut String) {
                 *dim = false;
                 *reverse = false;
                 bg.clear();
+                fg.clear();
             }
             "2" => *dim = true,
             "22" => *dim = false,
             "7" => *reverse = true,
             "27" => *reverse = false,
             "49" => bg.clear(),
+            "39" => fg.clear(),
             code @ ("38" | "48") => {
                 let take = match codes.get(i + 1) {
                     Some(&"5") => 2,
                     Some(&"2") => 4,
                     _ => 0,
                 };
+                let end = (i + 1 + take).min(codes.len());
                 if code == "48" {
-                    *bg = codes[i + 1..(i + 1 + take).min(codes.len())].join(";");
+                    *bg = codes[i + 1..end].join(";");
+                } else {
+                    *fg = codes[i..end].join(";");
                 }
                 i += take;
             }
             code if code.len() == 2 && code.starts_with('4') => *bg = code.to_string(),
+            code if code.len() == 2 && (code.starts_with('3') || code.starts_with('9')) => {
+                *fg = code.to_string()
+            }
             code if code.len() == 3 && code.starts_with("10") => *bg = code.to_string(),
             _ => {}
         }
@@ -257,6 +269,33 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<Vec<Line>> {
             rows.extend(lines[at + 1..end].iter().cloned());
             Some(rows)
         }
+        // Antigravity CLI: `>` on the line right under a rule, continued until
+        // the next rule. Its placeholder ("Auto mode: … (shift+tab to cycle)",
+        // which changes with the mode) is drawn in grey, not dim, so grey
+        // cells count as untyped here. The slash-command menu prints its
+        // `> /exit` rows right under the bottom rule, with no rule closing
+        // them, so the box is the last `>` line that has a rule on each side.
+        "agy" => {
+            let close = |at: usize| (at + 1..lines.len()).find(|&i| is_rule(&lines[i]));
+            let at = last(&|i, l| {
+                trimmed_starts(l, ">") && i > 0 && is_rule(&lines[i - 1]) && close(i).is_some()
+            })?;
+            let end = close(at)?;
+            let mut rows = vec![after(&lines[at], '>')?];
+            rows.extend(lines[at + 1..end].iter().cloned());
+            Some(
+                rows.into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .map(|mut c| {
+                                c.dim |= c.fg == "90" || c.fg == "38;5;8";
+                                c
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            )
+        }
         // The editor between the last two rules.
         "pi" => {
             let bottom = last(&|_, l| is_rule(l))?;
@@ -297,7 +336,7 @@ pub fn box_text(kind: &str, screen: &str) -> Option<String> {
 pub fn knows(kind: &str) -> bool {
     matches!(
         kind,
-        "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "dsh"
+        "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "dsh" | "agy"
     )
 }
 
@@ -325,7 +364,7 @@ mod tests {
     #[test]
     fn every_supported_kind_tells_an_empty_box_from_a_draft() {
         for kind in [
-            "claude", "codex", "cursor", "gemini", "opencode", "pi", "dsh",
+            "claude", "codex", "cursor", "gemini", "opencode", "pi", "dsh", "agy",
         ] {
             assert_eq!(
                 check(kind, &fixture(&format!("{kind}-empty"))),
@@ -345,6 +384,45 @@ mod tests {
         assert_eq!(
             check("opencode", &fixture("opencode-empty-session")),
             Draft::Empty
+        );
+    }
+
+    #[test]
+    fn agy_reads_its_box_between_two_rules() {
+        // Captured from Antigravity CLI 1.6.1: the grey mode placeholder of a
+        // fresh session, the bare `>` once a draft is cleared, and the
+        // slash-command menu, whose `> /exit` row sits under the bottom rule.
+        assert_eq!(check("agy", &fixture("agy-empty")), Draft::Empty);
+        assert_eq!(check("agy", &fixture("agy-empty-cleared")), Draft::Empty);
+        assert_eq!(
+            box_text("agy", &fixture("agy-draft")).as_deref(),
+            Some("hello draft text")
+        );
+        assert_eq!(
+            box_text("agy", &fixture("agy-slash-menu")).as_deref(),
+            Some("/exit")
+        );
+        let rule = "\u{1b}[38;5;8m".to_string() + &"─".repeat(40) + "\u{1b}[39m";
+        // Plan mode's placeholder is grey too.
+        let plan = format!(
+            "{rule}\n\u{1b}[38;5;12m>\u{1b}[39m \u{1b}[90mPlan mode: read-only\u{1b}[39m\n{rule}\n"
+        );
+        assert_eq!(check("agy", &plan), Draft::Empty);
+        // A multi-line draft runs until the bottom rule.
+        let multi = format!("{rule}\n> first line\n  second line\n{rule}\n");
+        assert_eq!(
+            box_text("agy", &multi).as_deref(),
+            Some("first line second line")
+        );
+        // A `>` quote in the transcript with no rule above is not the box,
+        // and neither is a trust screen's `> Yes, I trust this folder`.
+        assert_eq!(check("agy", "> quoted reply\n"), Draft::Unknown);
+        assert_eq!(
+            check(
+                "agy",
+                "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n"
+            ),
+            Draft::Unknown
         );
     }
 
