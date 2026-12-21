@@ -160,6 +160,7 @@ pub fn adopt(
             &open,
             &agent,
             crate::brief::Sender::Manual,
+            crate::trust_screen::accepts_agy(ctx, &project),
         )?;
     }
     let adopted = thread::load(&project, &id)?;

@@ -311,9 +311,33 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     } else {
         name
     };
-    let replacement = herdr
-        .agent_start(name, &kind, pane, &args)
-        .context("the old agent exited; the replacement did not start")?;
+    let replacement = match herdr.agent_start(name, &kind, pane, &args) {
+        Ok(agent) => agent,
+        // agy on its trust screen reads as blocked during startup: in yolo
+        // mode the screen is answered, then the agent is looked up again.
+        Err(error) if error.code == "agent_not_ready" && safety.yolo && kind == "agy" => {
+            crate::trust_screen::accept_agy_after_start(&herdr, pane);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let found = herdr
+                    .agent_list()?
+                    .into_iter()
+                    .find(|a| a.pane_id == pane && a.agent == kind && a.agent_status != "blocked");
+                if let Some(agent) = found {
+                    break agent;
+                }
+                if Instant::now() >= deadline {
+                    return Err(anyhow::anyhow!("{error}"))
+                        .context("the old agent exited; the replacement did not start");
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        Err(error) => {
+            return Err(anyhow::anyhow!("{error}"))
+                .context("the old agent exited; the replacement did not start");
+        }
+    };
     if replacement.pane_id != pane || replacement.agent != kind {
         bail!("the replacement was detected in an unexpected pane or harness");
     }
@@ -342,6 +366,22 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
     // A freshly started agent needs seconds to paint its composer; a cold
     // TUI is not ready the instant agent_start returns. Poll the pane's
     // agent until the composer is visible and empty, then deliver.
+    // In yolo mode agy's trust screen (a folder it has not trusted yet) is
+    // answered with Enter, at most every few seconds while it repaints.
+    let mut accepted: Option<Instant> = None;
+    let mut accept_agy = |agent: &Agent| {
+        if safety.yolo
+            && accepted.is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
+            && matches!(
+                crate::trust_screen::accept_agy(&herdr, &agent.pane_id, &agent.agent),
+                Ok(true)
+            )
+        {
+            accepted = Some(Instant::now());
+            println!("accepted agy's trust screen in {} (yolo)", agent.pane_id);
+        }
+    };
+    accept_agy(&replacement);
     let mut last = matches_composer(&herdr, &replacement);
     let composer_deadline = Instant::now() + Duration::from_secs(20);
     while last.is_err() && Instant::now() < composer_deadline {
@@ -351,7 +391,10 @@ pub fn run(ctx: &Ctx, slug: &str, id: Option<&str>, request: &SwitchArgs) -> Res
             .into_iter()
             .find(|agent| agent.pane_id == pane);
         last = match &current {
-            Some(agent) => matches_composer(&herdr, agent),
+            Some(agent) => {
+                accept_agy(agent);
+                matches_composer(&herdr, agent)
+            }
             None => Err(anyhow::anyhow!(
                 "the replacement agent is no longer in the pane"
             )),

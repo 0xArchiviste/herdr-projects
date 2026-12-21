@@ -4493,6 +4493,154 @@ fn a_brief_waits_while_a_trust_screen_shows_even_when_herdr_reads_idle() {
     assert!(!thread::load(&project, &t.id).unwrap().prompt_pending);
 }
 
+const AGY_TRUST: &str = include_str!("../tests/fixtures/trust/agy-trust.ansi");
+const AGY_EMPTY: &str = include_str!("../tests/fixtures/prompt_box/agy-empty.ansi");
+
+/// The world of `finished_world` with an agy thread whose pane shows agy's
+/// trust screen until Enter is pressed (then its empty composer).
+fn agy_trust_world(yolo: bool, screen: &str) -> (World, Project, Thread) {
+    let (world, project, t) = finished_world("idle");
+    thread::update(&project, &t.id, |t| {
+        t.prompt_pending = true;
+        t.agent = "agy".into();
+    })
+    .unwrap();
+    let agents = world.agents.borrow().replace("\"claude\"", "\"agy\"");
+    *world.agents.borrow_mut() = agents;
+    *world.screen.borrow_mut() = screen.into();
+    let shown = world.screen.clone();
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent send-keys w2:p1 enter"),
+        move |_| {
+            *shown.borrow_mut() = AGY_EMPTY.into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    if yolo {
+        crate::safety::apply(
+            &world.ctx(),
+            &crate::safety::Target::Global,
+            "yolo",
+            &strings(&["on"]),
+        )
+        .unwrap();
+    }
+    (world, project, t)
+}
+
+#[test]
+fn yolo_accepts_agys_trust_screen_then_the_brief_follows() {
+    let (world, project, t) = agy_trust_world(true, AGY_TRUST);
+    let ctx = world.ctx();
+    ticker::tick_project(&ctx, &project).unwrap();
+    assert_eq!(world.runner.count("agent send-keys w2:p1 enter"), 1);
+    assert_eq!(
+        world.runner.count("agent prompt"),
+        0,
+        "never in the same look"
+    );
+    assert!(thread::load(&project, &t.id).unwrap().prompt_pending);
+
+    // The composer is up: the brief goes in once the box stayed empty.
+    for _ in 0..3 {
+        ticker::tick_project(&ctx, &project).unwrap();
+        settled(&project);
+    }
+    assert_eq!(world.runner.count("agent send-keys w2:p1 enter"), 1, "once");
+    assert_eq!(world.runner.count("agent prompt w2:p1"), 1);
+    assert!(!thread::load(&project, &t.id).unwrap().prompt_pending);
+}
+
+#[test]
+fn agys_trust_screen_waits_without_yolo_or_with_no_selected() {
+    let on_no = AGY_TRUST
+        .replace(
+            "\u{1b}[38;5;12m> Yes, I trust this folder",
+            "  Yes, I trust this folder",
+        )
+        .replace("  \u{1b}[38;5;8mNo, exit", "\u{1b}[38;5;12m> No, exit");
+    for (yolo, screen) in [(false, AGY_TRUST.to_string()), (true, on_no)] {
+        let (world, project, t) = agy_trust_world(yolo, &screen);
+        let ctx = world.ctx();
+        ticker::tick_project(&ctx, &project).unwrap();
+        ticker::tick_project(&ctx, &project).unwrap();
+        assert_eq!(world.runner.count("agent send-keys"), 0, "yolo {yolo}");
+        assert_eq!(world.runner.count("agent prompt"), 0, "yolo {yolo}");
+        let held = thread::load(&project, &t.id).unwrap();
+        assert!(
+            held.prompt_pending && held.last_state == "blocked",
+            "yolo {yolo}"
+        );
+        assert!(threads::brief(&ctx, "demo", &t.id).is_err());
+        assert_eq!(world.runner.count("agent send-keys"), 0, "yolo {yolo}");
+    }
+}
+
+#[test]
+fn yolo_coordinator_start_accepts_agys_trust_screen() {
+    for yolo in [true, false] {
+        let world = World::new();
+        let project = project::create(&world.root, "demo", "Ship it", vec![]).unwrap();
+        let ctx = world.ctx();
+        std::fs::create_dir_all(&ctx.config_dir).unwrap();
+        std::fs::write(
+            ctx.config_dir.join("config.toml"),
+            format!(
+                "[safety.default]\nyolo = {yolo}\n[profiles.agy-neon]\nagent = 'agy'\nmodel = 'gemini-4-neon-medium'\n"
+            ),
+        )
+        .unwrap();
+        let socket = world.home.path().join("a.sock");
+        std::fs::write(&socket, b"").unwrap();
+        world.runner.on(
+            "workspace create",
+            ok(r#"{"result":{"root_pane":{"workspace_id":"w3","tab_id":"w3:t1","pane_id":"w3:p1"}}}"#),
+        );
+        world.runner.on("tab rename", ok(r#"{"result":{}}"#));
+        world.runner.on(
+            "workspace get",
+            ok(r#"{"result":{"workspace":{"label":"Demo"}}}"#),
+        );
+        world.runner.on("agent focus", ok(r#"{"result":{}}"#));
+        // As herdr answers it: agy on its trust screen is not ready.
+        world.runner.on(
+            "agent start",
+            fail(
+                1,
+                r#"{"error":{"code":"agent_not_ready","message":"agent hpc-demo is blocked during startup"}}"#,
+            ),
+        );
+        *world.screen.borrow_mut() = AGY_TRUST.into();
+        let shown = world.screen.clone();
+        world.runner.on_fn(
+            |cmd| cmd.display().contains("agent send-keys w3:p1 enter"),
+            move |_| {
+                *shown.borrow_mut() = AGY_EMPTY.into();
+                Ok(ok(r#"{"result":{}}"#))
+            },
+        );
+        let options = crate::coordinator::OpenOptions {
+            session: crate::paths::SessionFlags {
+                session: None,
+                socket: Some(socket.clone()),
+            },
+            rebind: false,
+            profile: Some("agy-neon".into()),
+            new: false,
+            here: false,
+        };
+        crate::coordinator::open(&ctx, "demo", &options).unwrap();
+        assert_eq!(world.runner.count("agent start"), 1);
+        assert_eq!(project.coordinator().unwrap().pane_id, "w3:p1");
+        assert_eq!(
+            world.runner.count("agent send-keys w3:p1 enter"),
+            usize::from(yolo),
+            "yolo {yolo}"
+        );
+        assert_eq!(world.runner.count("agent prompt"), 0, "no priming prompt");
+    }
+}
+
 #[test]
 fn prompts_never_reach_a_trust_screen_and_keys_follow_the_trust_setting() {
     let (world, project, t) = finished_world("idle");
@@ -5965,4 +6113,66 @@ fn provider_switch_moves_agy_panes_both_ways_and_resumes_agy_conversations() {
         1
     );
     assert_eq!(world.runner.count("agent start"), 3);
+
+    // Yolo, Claude → agy in a folder agy has not trusted: the replacement's
+    // trust screen is accepted with Enter, then the handoff goes in.
+    crate::safety::apply(
+        &ctx,
+        &crate::safety::Target::Global,
+        "yolo",
+        &strings(&["on"]),
+    )
+    .unwrap();
+    thread::update(&project, &t.id, |t| {
+        t.profile = "claude".into();
+        t.agent = "claude".into();
+    })
+    .unwrap();
+    *world.agents.borrow_mut() = format!("[{}]", as_kind("claude"));
+    *world.screen.borrow_mut() =
+        include_str!("../tests/fixtures/prompt_box/claude-empty.ansi").into();
+    // As herdr answers it: agy on its trust screen is blocked, not ready.
+    let blocked = as_kind("agy").replace("\"idle\"", "\"blocked\"");
+    let (agents, shown) = (world.agents.clone(), world.screen.clone());
+    world.runner.on_fn(
+        |cmd| {
+            cmd.display().contains("agent start")
+                && cmd
+                    .display()
+                    .contains("gemini-4-neon-high --dangerously-skip-permissions")
+        },
+        move |_| {
+            *agents.borrow_mut() = format!("[{blocked}]");
+            *shown.borrow_mut() = include_str!("../tests/fixtures/trust/agy-trust.ansi").into();
+            Ok(fail(
+                1,
+                r#"{"error":{"code":"agent_not_ready","message":"agent is blocked during startup"}}"#,
+            ))
+        },
+    );
+    let idle = as_kind("agy");
+    let (agents, shown) = (world.agents.clone(), world.screen.clone());
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent send-keys w2:p1 enter"),
+        move |_| {
+            *agents.borrow_mut() = format!("[{idle}]");
+            *shown.borrow_mut() = agy_empty.into();
+            Ok(ok(r#"{"result":{}}"#))
+        },
+    );
+    crate::provider_switch::run(
+        &ctx,
+        "demo",
+        Some(&t.id),
+        &args("agy-neon-high", "claude", "", ""),
+    )
+    .unwrap();
+    assert_eq!(world.runner.count("agent start"), 4);
+    assert_eq!(world.runner.count("agent send-keys w2:p1 enter"), 1);
+    assert_eq!(
+        world
+            .runner
+            .count("agent prompt w2:p1 Continue on agy-neon-high"),
+        2
+    );
 }
