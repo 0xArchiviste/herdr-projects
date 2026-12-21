@@ -27,6 +27,8 @@ const PHRASES: &[&str] = &[
     "Workspace Trust Required",
     // Copilot CLI
     "Confirm folder trust",
+    // Antigravity CLI
+    "Do you trust the contents of this project?",
 ];
 
 /// The trust-screen line on `screen` (`agent read --format ansi`), or `None`.
@@ -124,6 +126,14 @@ mod tests {
             .is_some()
         );
         assert!(detect("copilot", "Confirm folder trust\n❯ 1. Yes\n").is_some());
+        // Antigravity CLI 1.6.1, first start in a folder.
+        assert!(
+            detect(
+                "agy",
+                "Accessing workspace:\n~/project\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n\u{1b}[38;5;12m>\u{1b}[39m Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n"
+            )
+            .is_some()
+        );
         // Styling between words does not hide it.
         assert!(detect("kiro", "Hooks \u{1b}[1mneed\u{1b}[0m   review\n").is_some());
     }
