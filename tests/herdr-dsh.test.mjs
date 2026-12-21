@@ -119,9 +119,21 @@ test("a turn runs headless dsh, reports to herdr, and the next turn resumes the 
   const params = herdr.reports.map((r) => [r.method, r.params.state, r.params.agent_session_id]);
   assert.ok(herdr.reports.every((r) => r.params.source === "herdr:dsh" && r.params.agent === "dsh" && r.params.pane_id === "w9:p1"));
   assert.deepEqual(params.find(([m]) => m === "pane.report_agent_session"), ["pane.report_agent_session", undefined, SID]);
+  // Herdr keeps a full-lifecycle session only with a recognised start source.
+  assert.equal(herdr.reports.find((r) => r.method === "pane.report_agent_session").params.session_start_source, "startup");
   const states = params.filter(([m]) => m === "pane.report_agent").map(([, s]) => s);
   assert.deepEqual(states.slice(-2), ["working", "idle"]);
   assert.ok(states.includes("working"));
+});
+
+test("a pane started on an existing session reports it to herdr as resumed", async (t) => {
+  const { app, herdr } = await setup(t, { sessionId: SID });
+  app.announce();
+  await until(() => herdr.reports.some((r) => r.method === "pane.report_agent_session"));
+  const r = herdr.reports.find((r) => r.method === "pane.report_agent_session");
+  assert.equal(r.params.agent_session_id, SID);
+  assert.equal(r.params.session_start_source, "resume");
+  assert.ok(Number.isSafeInteger(r.params.seq), "herdr ignores unsequenced full-lifecycle reports");
 });
 
 test("Esc stops a running turn and the pane goes idle", async (t) => {
