@@ -422,7 +422,15 @@ pub fn brief_pass(ctx: &Ctx, log: &Log) -> bool {
                 waiting = true;
                 continue;
             };
-            match crate::brief::deliver(&project, &on, t, agent, crate::brief::Sender::Ticker) {
+            let accept = crate::trust_screen::accepts_agy(ctx, &project);
+            match crate::brief::deliver(
+                &project,
+                &on,
+                t,
+                agent,
+                crate::brief::Sender::Ticker,
+                accept,
+            ) {
                 Ok(crate::brief::Outcome::Delivered | crate::brief::Outcome::Stuck) => {}
                 Ok(_) => waiting = true,
                 Err(error) => log.line(&format!("{slug}: {}: brief: {error:#}", t.id)),
@@ -752,6 +760,7 @@ fn thread_pass(
 ) -> Result<Pass> {
     let slug = &project.slug;
     let now = jiff::Timestamp::now();
+    let accept_agy = crate::trust_screen::accepts_agy(ctx, project);
     let mut pass = Pass {
         transitions: Vec::new(),
         recorded_panes: 0,
@@ -817,7 +826,11 @@ fn thread_pass(
                 .is_some_and(crate::herdr::ready_state);
         // An unreadable screen holds the brief too, without calling it blocked.
         let screen = brief_due.then(|| crate::trust_screen::showing(herdr, &t.pane_id, &t.agent));
-        let hold_brief = !matches!(screen, None | Some(Ok(None)));
+        // Except agy's under yolo: delivery answers that one itself, and
+        // still never types into any other trust screen.
+        let agy_answers =
+            accept_agy && (t.agent == "agy" || agent.is_some_and(|a| a.agent == "agy"));
+        let hold_brief = !matches!(screen, None | Some(Ok(None))) && !agy_answers;
         if matches!(screen, Some(Ok(Some(_)))) {
             live.agent_state = Some("blocked".into());
             live.state_secs = if t.last_state == "blocked" {
@@ -843,7 +856,14 @@ fn thread_pass(
             && !hold_brief
             && let Some(agent) = agent
         {
-            match crate::brief::deliver(project, herdr, t, agent, crate::brief::Sender::Ticker) {
+            match crate::brief::deliver(
+                project,
+                herdr,
+                t,
+                agent,
+                crate::brief::Sender::Ticker,
+                accept_agy,
+            ) {
                 Ok(outcome) => delivered = outcome == crate::brief::Outcome::Delivered,
                 Err(error) => {
                     pass.error = pass

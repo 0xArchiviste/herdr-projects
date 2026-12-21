@@ -81,12 +81,13 @@ pub fn deliver(
     record: &Thread,
     agent: &Agent,
     sender: Sender,
+    accept_agy_trust: bool,
 ) -> Result<Outcome> {
     let now = jiff::Timestamp::now();
     let Some(mut t) = claim(project, &record.id, now)? else {
         return Ok(Outcome::Taken);
     };
-    let outcome = step(project, herdr, &mut t, agent, sender, now);
+    let outcome = step(project, herdr, &mut t, agent, sender, now, accept_agy_trust);
     let delivered = matches!(outcome, Ok(Outcome::Delivered));
     thread::update(project, &t.id, |r| {
         r.brief_claimed.clear();
@@ -109,8 +110,25 @@ fn step(
     agent: &Agent,
     sender: Sender,
     now: jiff::Timestamp,
+    accept_agy_trust: bool,
 ) -> Result<Outcome> {
     let state = agent.agent_status.as_str();
+    let agy = agent.agent == "agy" || agent.agent.is_empty() && t.agent == "agy";
+    // Yolo: agy's trust screen is answered here (herdr may read it as
+    // blocked or idle); the brief follows on a later look.
+    if accept_agy_trust
+        && agy
+        && state != "working"
+        && matches!(
+            crate::trust_screen::accept_agy(herdr, &agent.pane_id, "agy"),
+            Ok(true)
+        )
+    {
+        t.brief_seen.clear();
+        return Ok(Outcome::Waiting(
+            "accepted agy's trust screen (yolo); the brief follows".into(),
+        ));
+    }
     if matches!(state, "blocked" | "") {
         t.brief_seen.clear();
         return Ok(Outcome::Waiting(format!(

@@ -448,6 +448,14 @@ pub fn open(ctx: &Ctx, slug: &str, options: &OpenOptions) -> Result<()> {
         );
         started = herdr.agent_start(&name, &kind, &record.pane_id, &base_args);
     }
+    if safety.yolo
+        && kind == "agy"
+        && started
+            .as_ref()
+            .map_or_else(|e| e.code == "agent_not_ready", |_| true)
+    {
+        crate::trust_screen::accept_agy_after_start(&herdr, &record.pane_id);
+    }
     match started {
         Ok(agent) => {
             let session_id = agent.session_id().to_string();

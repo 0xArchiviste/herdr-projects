@@ -1073,6 +1073,7 @@ pub fn brief(ctx: &Ctx, slug: &str, id: &str) -> Result<()> {
         &pane.record,
         &pane.agent,
         crate::brief::Sender::Manual,
+        crate::trust_screen::accepts_agy(ctx, &project),
     )? {
         crate::brief::Outcome::Delivered => {
             println!("{id} has its brief (agent was {})", pane.state)
