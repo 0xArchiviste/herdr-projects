@@ -335,10 +335,15 @@ impl Default for Safety {
 
 impl Safety {
     /// The launch arguments for an agent of `kind`: the user's own `args`,
-    /// plus the kind's skip-permissions flag in yolo mode (once).
+    /// plus the kind's skip-permissions flag in yolo mode (once). An agy
+    /// profile that picks its own `--mode` keeps it: no flag is added.
     pub fn launch_args(&self, kind: &str, args: &[String]) -> Vec<String> {
         let mut out = args.to_vec();
-        if self.yolo {
+        let agy_mode = kind == "agy"
+            && args
+                .iter()
+                .any(|a| a == "--mode" || a.starts_with("--mode="));
+        if self.yolo && !agy_mode {
             for flag in crate::safety::yolo_flags(kind).unwrap_or_default() {
                 if !out.iter().any(|a| a == flag) {
                     out.push(flag.to_string());
@@ -1115,6 +1120,33 @@ mod tests {
             safety.launch_args("claude", &["--dangerously-skip-permissions".into()]),
             ["--dangerously-skip-permissions"],
             "not twice"
+        );
+        let owned = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            safety.launch_args("agy", &[]),
+            ["--dangerously-skip-permissions"],
+            "agy gets Claude's spelling, its own flag"
+        );
+        for chosen in [
+            &["--mode", "plan"][..],
+            &["--mode=accept-edits"],
+            &["--mode", "auto"],
+        ] {
+            assert_eq!(
+                safety.launch_args("agy", &owned(chosen)),
+                owned(chosen),
+                "a mode the profile chose wins: {chosen:?}"
+            );
+        }
+        assert_eq!(
+            safety.launch_args("agy", &["--dangerously-skip-permissions".into()]),
+            ["--dangerously-skip-permissions"],
+            "agy: not twice"
+        );
+        assert_eq!(
+            safety.launch_args("claude", &owned(&["--mode", "x"])),
+            ["--mode", "x", "--dangerously-skip-permissions"],
+            "--mode is agy's alone"
         );
         assert!(
             safety.launch_args("kiro", &[]).is_empty(),
