@@ -43,6 +43,9 @@ pub fn yolo_flags(kind: &str) -> Option<&'static [&'static str]> {
         "opencode" => &["--auto"],
         "copilot" => &["--allow-all-tools"],
         "amp" => &["--dangerously-allow-all"],
+        // Antigravity CLI: auto-approve every tool request. It still shows
+        // its trust screen in a new folder (`crate::trust_screen`).
+        "agy" => &["--dangerously-skip-permissions"],
         // DeepSeek Harness preset: no sandbox and approval `never`.
         "dsh" => &["--permission-mode=danger-full-access"],
         "pi" => &[],
@@ -479,6 +482,10 @@ mod tests {
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
         assert_eq!(yolo_flags("gemini").unwrap(), ["--yolo"]);
+        assert_eq!(
+            yolo_flags("agy").unwrap(),
+            ["--dangerously-skip-permissions"]
+        );
         assert!(yolo_flags("pi").unwrap().is_empty());
         assert_eq!(yolo_flags("kiro"), None);
         assert_eq!(

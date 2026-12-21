@@ -1440,6 +1440,81 @@ fn yolo_launches_each_thread_with_its_own_harness_flag() {
 }
 
 #[test]
+fn yolo_starts_agy_threads_without_permission_prompts_unless_a_mode_is_chosen() {
+    for (args, flagged) in [
+        (&[][..], true),
+        (&["--mode", "plan"][..], false),
+        (&["--mode=accept-edits"][..], false),
+    ] {
+        let world = World::new();
+        world.allow_launches();
+        let project = world.project("demo", "a.sock");
+        let cwd = world.home.path().to_string_lossy().into_owned();
+        let ctx = world.ctx();
+        std::fs::create_dir_all(&ctx.config_dir).unwrap();
+        let quoted: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+        std::fs::write(
+            ctx.config_dir.join("config.toml"),
+            format!(
+                "[profiles.agy-neon]\nagent = 'agy'\nmodel = 'gemini-4-neon-medium'\nargs = [{}]\n",
+                quoted.join(", ")
+            ),
+        )
+        .unwrap();
+        world.thread(&project, world.home.path(), |t| {
+            t.prompt_pending = true;
+            t.agent = "agy".into();
+            t.profile = "agy-neon".into();
+        });
+        *world.panes.borrow_mut() = format!(
+            "[{},{}]",
+            world.coordinator_pane(&project),
+            pane_json("w2", "w2:t1", "w2:p1", &cwd)
+        );
+        world.runner.on(
+            "agent start",
+            fail(1, r#"{"error":{"code":"timeout","message":"timed out"}}"#),
+        );
+        crate::safety::apply(
+            &ctx,
+            &crate::safety::Target::Global,
+            "yolo",
+            &strings(&["on"]),
+        )
+        .unwrap();
+
+        let _ = ticker::tick_project(&ctx, &project);
+        let call = world
+            .runner
+            .calls
+            .borrow()
+            .iter()
+            .find(|c| c.display().contains("agent start"))
+            .cloned()
+            .unwrap();
+        let mut want = strings(args);
+        if flagged {
+            want.push("--dangerously-skip-permissions".into());
+        }
+        assert!(call.args.ends_with(&want), "{args:?}: {}", call.display());
+        assert_eq!(
+            call.display().contains("--dangerously-skip-permissions"),
+            flagged,
+            "{args:?}: {}",
+            call.display()
+        );
+        assert!(
+            !thread::load(&project, "t-0001")
+                .unwrap()
+                .agent_args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions"),
+            "the flag is never stored"
+        );
+    }
+}
+
+#[test]
 fn restart_keeps_an_old_model_flag_until_a_profile_replaces_it() {
     let world = World::new();
     let project = world.project("demo", "a.sock");
