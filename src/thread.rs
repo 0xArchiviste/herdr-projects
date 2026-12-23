@@ -757,6 +757,34 @@ pub fn agent_matches(thread: &Thread, agent: &Agent) -> bool {
     }
 }
 
+/// A launch marked failed (its agent was not ready in time, often at a trust
+/// screen) whose own agent later came up ready in the recorded pane and
+/// never had its brief. Nothing else could deliver it: `restart` refuses a
+/// pane with a live agent and the ticker skips failed threads.
+pub fn late_launch(thread: &Thread, agents: &[Agent]) -> bool {
+    thread.status == Status::Failed
+        && thread.prompt_pending
+        && thread.brief_attempts == 0
+        && thread.kind != Kind::Adopted
+        && !thread.is_remote()
+        && !thread.pane_id.is_empty()
+        && agents
+            .iter()
+            .any(|a| agent_matches(thread, a) && crate::herdr::ready_state(&a.agent_status))
+}
+
+/// Opens a `late_launch` thread again, so its brief is delivered as usual.
+pub fn reopen_late_launch(project: &Project, id: &str) -> Result<()> {
+    update(project, id, |t| {
+        if t.status == Status::Failed {
+            t.status = Status::Open;
+            t.launch_pending.clear();
+            t.error.clear();
+        }
+    })?;
+    Ok(())
+}
+
 /// Our agent, found by `agent_matches`, running without a name: re-apply it.
 pub fn needs_rename(thread: &Thread, agent: &Agent) -> bool {
     thread.kind != Kind::Adopted
