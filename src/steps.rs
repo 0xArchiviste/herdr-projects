@@ -20,6 +20,12 @@ use crate::{inbox, pr, routine};
 pub const NUDGE_QUIET_SECS: i64 = 10;
 /// At most this many subjects are named in one nudge line.
 const NUDGE_SUBJECTS: usize = 5;
+/// Items that stay unhandled are announced again after this long since the
+/// last nudge, then after twice that, and so on up to `REMIND_MAX_SECS`: a
+/// coordinator that read them in `context` (or got the nudge) and ended its
+/// turn without `inbox done` is reminded, never flooded.
+pub const REMIND_SECS: i64 = 30 * 60;
+const REMIND_MAX_SECS: i64 = 8 * 60 * 60;
 pub const PR_INTERVAL_SECS: i64 = 120;
 /// A merged thread whose agent is not busy, reports no progress and wrote no
 /// report since the merge is resolved after this long.
@@ -42,6 +48,13 @@ pub struct State {
     pub config_errors: BTreeSet<String>,
     /// Hash of the set of unseen item ids that was last nudged.
     pub nudged: String,
+    /// When the coordinator was last prompted about the inbox (a nudge or a
+    /// reminder), or when unhandled items were first seen without one.
+    pub nudged_at: String,
+    /// Hash of all unhandled item ids when `reminders` was last counted.
+    pub reminded_set: String,
+    /// Reminders sent for that unchanged set; each doubles the next wait.
+    pub reminders: u32,
     /// The coordinator pane whose input box was seen empty since
     /// `box_empty_since`, while a nudge waits for it.
     pub box_pane: String,
@@ -429,9 +442,28 @@ fn hash_ids(ids: &BTreeSet<String>) -> String {
     )
 }
 
-/// Step 6. A given set of unseen items is announced once; there is no timed
-/// re-nudge. With `nudge = false` the user gets a herdr notification instead
-/// of a prompt in the coordinator; with no live coordinator the same.
+/// What the nudge asks the coordinator to do, after the event line: weaker
+/// models treat a bare event list as information and end their turn, so the
+/// exact commands are spelled out. Only this binary's prefix and the slug.
+pub fn nudge_next(prefix: &str, slug: &str) -> String {
+    format!(
+        " — next: run `{prefix} context {slug}`, handle each inbox item it lists \
+         (read the thread's report, then resolve, follow up or start a thread), \
+         then `{prefix} inbox done {slug} <item-id>...`"
+    )
+}
+
+/// The wait before the next reminder once `reminders` were sent.
+fn remind_wait(reminders: u32) -> i64 {
+    (REMIND_SECS << reminders.min(8)).min(REMIND_MAX_SECS)
+}
+
+/// Step 6. A given set of unseen items is announced once. Items still
+/// unhandled `REMIND_SECS` after the last nudge (including ones `context`
+/// showed, which are never nudged as new) get a reminder, with the wait
+/// doubling while the set stays unchanged. With `nudge = false` the user gets
+/// a herdr notification instead of a prompt in the coordinator; with no live
+/// coordinator the same, and no reminder.
 /// `coordinator_ready` is a coordinator idle long enough to be prompted (see
 /// `coordinator::nudge_target`). A prompt is typed only into an input box
 /// that has looked empty for `NUDGE_QUIET_SECS`, so it never merges with text
@@ -442,15 +474,38 @@ pub fn nudge(
     settings: &Settings,
     herdr: &Herdr,
     coordinator_ready: Option<&crate::coordinator::LivePane>,
+    prefix: &str,
     now: jiff::Timestamp,
 ) -> Result<()> {
     let seen = inbox::seen(project);
-    let unseen: Vec<inbox::Item> = inbox::unhandled(project)
-        .into_iter()
+    let all = inbox::unhandled(project);
+    if all.is_empty() {
+        state.reminded_set.clear();
+        state.reminders = 0;
+        state.nudged_at.clear();
+        forget_box(state);
+        return Ok(());
+    }
+    let all_hash = hash_ids(&all.iter().map(|i| i.id.clone()).collect());
+    if state.reminded_set != all_hash {
+        state.reminded_set = all_hash;
+        state.reminders = 0;
+    }
+    if state.nudged_at.is_empty() {
+        // Unhandled items with no prompt on record (shown by `context`, or
+        // left from before reminders existed): the reminder clock starts now.
+        state.nudged_at = now.to_string();
+    }
+    let unseen: Vec<inbox::Item> = all
+        .iter()
         .filter(|i| !seen.contains(&i.id))
+        .cloned()
         .collect();
     let hash = hash_ids(&unseen.iter().map(|i| i.id.clone()).collect());
-    if unseen.is_empty() || hash == state.nudged {
+    let fresh = !unseen.is_empty() && hash != state.nudged;
+    let remind =
+        !fresh && thread::seconds_since(&state.nudged_at, now) >= remind_wait(state.reminders);
+    if !fresh && !remind {
         forget_box(state);
         return Ok(());
     }
@@ -466,11 +521,28 @@ pub fn nudge(
         if !box_quiet(state, herdr, pane, now)? {
             return Ok(());
         }
+        let line = if fresh {
+            nudge_text(&unseen)
+        } else {
+            nudge_text(&all).replacen("[hp inbox] ", "[hp inbox] still unhandled: ", 1)
+        };
         // `agent_blocked` and other errors are returned, logged by the caller,
         // and the nudge is retried on a later tick.
-        herdr.agent_prompt(&pane.pane_id, &nudge_text(&unseen))?;
+        herdr.agent_prompt(
+            &pane.pane_id,
+            &format!("{line}{}", nudge_next(prefix, &project.slug)),
+        )?;
+        if remind {
+            state.reminders += 1;
+        }
+    } else if remind {
+        // Nobody to remind: no notification storm either; wait for a nudge.
+        state.reminders += 1;
     }
-    state.nudged = hash;
+    if fresh {
+        state.nudged = hash;
+    }
+    state.nudged_at = now.to_string();
     forget_box(state);
     Ok(())
 }
