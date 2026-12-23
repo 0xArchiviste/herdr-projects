@@ -4649,6 +4649,51 @@ fn the_ticker_briefs_an_agent_that_came_up_after_its_launch_was_marked_failed() 
     );
 }
 
+/// steppe-dark t-0018 and t-0024, 23 Dec: coordinators had worked around the
+/// failed state by typing the brief themselves, the agents finished, and the
+/// late-launch rule sent the brief a second time. A thread that already wrote
+/// a report or reported progress is opened again with no brief.
+#[test]
+fn a_late_launched_thread_that_already_worked_is_opened_without_a_second_brief() {
+    for evidence in ["report", "progress"] {
+        let (world, project, t) = finished_world("idle");
+        thread::update(&project, &t.id, |t| {
+            t.status = Status::Failed;
+            t.prompt_pending = true;
+        })
+        .unwrap();
+        match evidence {
+            "report" => {
+                std::fs::create_dir_all(&t.thread_dir).unwrap();
+                std::fs::write(
+                    Path::new(&t.thread_dir).join("report.md"),
+                    "## Report\nok\n",
+                )
+                .unwrap();
+            }
+            _ => thread_progress(&world, &project, 100, "Done"),
+        }
+        *world.screen.borrow_mut() = claude_screen(None);
+        let ctx = world.ctx();
+        for _ in 0..3 {
+            settled(&project);
+            ticker::tick_project(&ctx, &project).unwrap();
+        }
+        let after = thread::load(&project, "t-0001").unwrap();
+        assert_eq!(after.status, Status::Open, "{evidence}");
+        assert!(!after.prompt_pending, "{evidence}");
+        let briefs = world
+            .runner
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.display().contains("agent prompt"))
+            .filter(|c| prompt_text(c) == thread::launch_prompt("demo", "t-0001"))
+            .count();
+        assert_eq!(briefs, 0, "{evidence}: no second brief");
+    }
+}
+
 /// agy draws its trust dialog at the top of its alternate screen, so the last
 /// N lines are blank (and more lines than the screen are refused while it is
 /// blocked): `thread read --lines` showed coordinators an empty pane.
