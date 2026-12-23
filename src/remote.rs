@@ -412,14 +412,18 @@ pub fn fetch_dir(
             "the library path on {target} has characters rsync cannot carry safely; it was not copied"
         );
     }
-    let out = runner.run(&Cmd::new("rsync", COPY_TIMEOUT).args([
-        "-rt".to_string(),
-        "-e".to_string(),
-        format!("ssh {}", SSH_OPTIONS.join(" ")),
-        "--".to_string(),
-        format!("{target}:{remote_dir}/"),
-        format!("{}/", local_dir.to_string_lossy()),
-    ]))?;
+    let out = runner.run(
+        &Cmd::new("rsync", COPY_TIMEOUT)
+            .args([
+                "-rt".to_string(),
+                "-e".to_string(),
+                format!("ssh {}", SSH_OPTIONS.join(" ")),
+                "--".to_string(),
+                format!("{target}:{remote_dir}/"),
+                format!("{}/", local_dir.to_string_lossy()),
+            ])
+            .cwd(local_dir),
+    )?;
     if !out.success() {
         bail!("rsync from {target}: {}", out.error_text());
     }

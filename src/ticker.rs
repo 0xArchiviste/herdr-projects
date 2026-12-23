@@ -123,16 +123,42 @@ unsafe extern "C" {
     fn setsid() -> i32;
 }
 
+/// A directory that always exists for a long-running ticker: the projects
+/// root, else `/`. A ticker started from a thread's worktree must never keep
+/// that worktree as its cwd, or deleting it breaks every child (`rsync` calls
+/// `getcwd()`).
+pub fn safe_cwd(root: &Path) -> PathBuf {
+    if root.is_absolute() && root.is_dir() {
+        root.to_path_buf()
+    } else {
+        PathBuf::from("/")
+    }
+}
+
 /// `ticker run`, detached: null stdio and a new session, so it does not die
 /// with the process group of whatever started it (an agent's shell tool).
 fn spawn(root: &Path) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let binary = crate::paths::binary()?;
+    let mut command = ticker_command(&binary, root);
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    command.spawn().context("could not start the ticker")?;
+    Ok(())
+}
+
+fn ticker_command(binary: &Path, root: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .arg("--root")
         .arg(root)
         .args(["ticker", "run"])
+        .current_dir(safe_cwd(root))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -147,15 +173,7 @@ fn spawn(root: &Path) -> Result<()> {
     ] {
         command.env_remove(key);
     }
-    // SAFETY: setsid is async-signal-safe and touches no memory.
-    unsafe {
-        command.pre_exec(|| {
-            setsid();
-            Ok(())
-        });
-    }
-    command.spawn().context("could not start the ticker")?;
-    Ok(())
+    command
 }
 
 /// Asks the running ticker to exit and waits for the lock to be released.
@@ -244,6 +262,8 @@ impl Log {
 /// appears, or when no project has had a reachable session for five minutes.
 pub fn run(ctx: &Ctx) -> Result<()> {
     let root = &ctx.root;
+    // Direct invocations from a worktree must not pin it either.
+    let _ = std::env::set_current_dir(safe_cwd(root));
     if project::list_slugs(root).is_empty() {
         return Ok(());
     }
@@ -1660,6 +1680,65 @@ mod tests {
     use super::*;
     use crate::paths::Env;
     use crate::runner::fake::{FakeRunner, fail, ok};
+
+    #[test]
+    fn safe_cwd_is_the_root_or_slash() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(safe_cwd(root.path()), root.path());
+        assert_eq!(safe_cwd(&root.path().join("gone")), Path::new("/"));
+        assert_eq!(safe_cwd(Path::new("relative")), Path::new("/"));
+    }
+
+    /// A ticker started inside a worktree that is then deleted must not
+    /// keep it as cwd.
+    #[test]
+    fn spawned_ticker_cwd_is_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let command = ticker_command(Path::new("/bin/true"), root.path());
+        assert_eq!(command.get_current_dir(), Some(root.path()));
+        let command = ticker_command(Path::new("/bin/true"), &root.path().join("gone"));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+    }
+
+    #[test]
+    fn rsync_copy_works_when_the_callers_cwd_is_deleted() {
+        use crate::runner::{Cmd, RealRunner, Runner};
+        if Command::new("rsync").arg("--version").output().is_err() {
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let src = base.path().join("src");
+        let dst = base.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("a.txt"), "x").unwrap();
+        // The child inherits a deleted cwd unless the Cmd names one: simulate
+        // the caller by deleting the dir inside a shell that then runs rsync.
+        let gone = base.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let script = format!(
+            "cd {g} && rmdir {g} && rsync -rt {s}/ {d}/",
+            g = gone.display(),
+            s = src.display(),
+            d = dst.display()
+        );
+        let broken = Command::new("sh").args(["-c", &script]).output().unwrap();
+        // Without a safe cwd rsync fails with getcwd(); this documents why.
+        assert!(!broken.status.success());
+        let out = RealRunner
+            .run(
+                &Cmd::new("rsync", Duration::from_secs(20))
+                    .args([
+                        "-rt".to_string(),
+                        format!("{}/", src.display()),
+                        format!("{}/", dst.display()),
+                    ])
+                    .cwd(&dst),
+            )
+            .unwrap();
+        assert!(out.success(), "{}", out.error_text());
+        assert!(dst.join("a.txt").exists());
+    }
 
     fn held(version: &str) -> LockState {
         LockState::Held(Info {

@@ -1183,11 +1183,15 @@ fn copy_library_local(
         }
     }
     // `-rt` without `-l`: symbolic links are skipped, never followed.
-    let out = runner.run(&Cmd::new("rsync", Duration::from_secs(60)).args([
-        "-rt".to_string(),
-        format!("{}/", library.to_string_lossy()),
-        format!("{}/", target.to_string_lossy()),
-    ]))?;
+    let out = runner.run(
+        &Cmd::new("rsync", Duration::from_secs(60))
+            .args([
+                "-rt".to_string(),
+                format!("{}/", library.to_string_lossy()),
+                format!("{}/", target.to_string_lossy()),
+            ])
+            .cwd(&target),
+    )?;
     if !out.success() {
         bail!("rsync failed: {}", out.error_text());
     }
