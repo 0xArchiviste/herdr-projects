@@ -1393,6 +1393,18 @@ fn tick_cheap(ctx: &Ctx, project: &Project, sessions: &mut Sessions) -> Result<O
         );
     }
 
+    // A launch marked failed whose agent came up later gets its brief now.
+    for t in thread::list(project) {
+        if thread::late_launch(&t, &agents) {
+            thread::reopen_late_launch(project, &t.id)?;
+            launch_item(
+                project,
+                &t,
+                "launched late",
+                "its launch was marked failed, but its agent came up ready in its pane; the brief follows",
+            )?;
+        }
+    }
     let pass = thread_pass(
         ctx,
         project,

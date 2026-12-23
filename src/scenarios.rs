@@ -4456,6 +4456,114 @@ fn thread_brief_delivers_a_pending_brief_once_and_only_to_a_ready_agent() {
     assert_eq!(world.runner.count("agent prompt"), 1);
 }
 
+/// The deadlock of 23 Dec (herdr-dash t-0150, t-0153): the launch was marked
+/// failed after 180 s at a trust screen, then the agent came up. `thread
+/// brief` said "failed; restart", `thread restart` said "running; brief",
+/// `thread prompt` said "no brief yet; brief". `thread brief` now opens the
+/// thread again and sends it.
+#[test]
+fn thread_brief_reaches_an_agent_that_came_up_after_its_launch_was_marked_failed() {
+    let (world, project, t) = finished_world("idle");
+    thread::update(&project, &t.id, |t| {
+        t.status = Status::Failed;
+        t.prompt_pending = true;
+        t.error = "agent did not become ready within 180 seconds".into();
+    })
+    .unwrap();
+    let ctx = world.ctx();
+    let restart = threads::restart(&ctx, "demo", "t-0001", None)
+        .unwrap_err()
+        .to_string();
+    assert!(restart.contains("`thread brief` sends it"), "{restart}");
+
+    threads::brief(&ctx, "demo", "t-0001").unwrap();
+    let after = thread::load(&project, "t-0001").unwrap();
+    assert_eq!(after.status, Status::Open);
+    assert!(after.error.is_empty());
+    assert!(!after.prompt_pending);
+    assert_eq!(world.runner.count("agent prompt"), 1);
+}
+
+/// The ticker does the same on its own, and says so in the inbox.
+#[test]
+fn the_ticker_briefs_an_agent_that_came_up_after_its_launch_was_marked_failed() {
+    let (world, project, t) = finished_world("idle");
+    thread::update(&project, &t.id, |t| {
+        t.status = Status::Failed;
+        t.prompt_pending = true;
+        t.error = "agent did not become ready within 180 seconds".into();
+    })
+    .unwrap();
+    *world.screen.borrow_mut() = claude_screen(None);
+    let ctx = world.ctx();
+    ticker::tick_project(&ctx, &project).unwrap();
+    assert_eq!(
+        thread::load(&project, "t-0001").unwrap().status,
+        Status::Open
+    );
+    let items = items_of(&project, "thread-state");
+    assert!(
+        items.iter().any(|i| i.event == "launched late"),
+        "{items:?}"
+    );
+    settled(&project);
+    ticker::tick_project(&ctx, &project).unwrap();
+    ticker::tick_project(&ctx, &project).unwrap();
+    assert!(!thread::load(&project, "t-0001").unwrap().prompt_pending);
+
+    // A failed launch with no agent in its pane stays failed.
+    let (world, project, t) = finished_world("idle");
+    thread::update(&project, &t.id, |t| {
+        t.status = Status::Failed;
+        t.prompt_pending = true;
+    })
+    .unwrap();
+    *world.agents.borrow_mut() = "[]".into();
+    let ctx = world.ctx();
+    ticker::tick_project(&ctx, &project).unwrap();
+    assert_eq!(
+        thread::load(&project, "t-0001").unwrap().status,
+        Status::Failed
+    );
+}
+
+/// agy draws its trust dialog at the top of its alternate screen, so the last
+/// N lines are blank (and more lines than the screen are refused while it is
+/// blocked): `thread read --lines` showed coordinators an empty pane.
+#[test]
+fn thread_read_with_lines_falls_back_to_the_visible_screen_when_scrollback_is_blank() {
+    let (world, _project, _t) = finished_world("blocked");
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent read") && cmd.display().contains("--lines 20"),
+        |_| Ok(ok("\n\n   \n")),
+    );
+    world.runner.on_fn(
+        |cmd| cmd.display().contains("agent read") && cmd.display().contains("--lines 80"),
+        |_| {
+            Ok(fail(
+                1,
+                r#"{"error":{"code":"agent_not_idle","message":"cannot read 80 lines"}}"#,
+            ))
+        },
+    );
+    world.runner.on(
+        "agent read",
+        ok("Do you trust the contents of this project?\n> Yes, I trust this folder\n"),
+    );
+    let ctx = world.ctx();
+    threads::read(&ctx, "demo", "t-0001", Some(20)).unwrap();
+    threads::read(&ctx, "demo", "t-0001", Some(80)).unwrap();
+    let calls = world.runner.calls.borrow();
+    let visible = calls
+        .iter()
+        .filter(|c| c.display().contains("agent read") && c.display().contains("--source visible"))
+        .count();
+    assert_eq!(
+        visible, 2,
+        "each blank or refused scrollback read falls back once"
+    );
+}
+
 const TRUST_SCREEN: &str = "Accessing workspace:\n\nQuick safety check: Is this a project you created or one you trust?\n\n\u{1b}[1m❯\u{1b}[0m 1. Yes, I trust this folder\n  2. No, exit\n";
 
 #[test]
