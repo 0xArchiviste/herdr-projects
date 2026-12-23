@@ -1082,7 +1082,16 @@ pub fn brief(ctx: &Ctx, slug: &str, id: &str) -> Result<()> {
         // screen) but its agent came up in the pane later: `thread restart`
         // refuses a pane with a live agent, so the brief is sent from here.
         if let Ok(pane) = pane_agent(ctx, slug, id) {
-            thread::reopen_late_launch(&project, id)?;
+            let briefed =
+                thread::briefed_by_hand(&ctx.root, pane.herdr.socket(), &record, &pane.agent);
+            thread::reopen_late_launch(&project, id, briefed)?;
+            if briefed {
+                println!(
+                    "{id}'s launch was marked failed, but its agent in pane {} has already reported: open again; it had its brief, send more with `thread prompt`",
+                    pane.record.pane_id
+                );
+                return Ok(());
+            }
             println!(
                 "{id}'s launch was marked failed, but its agent is in pane {} ({}): open again",
                 pane.record.pane_id, pane.state

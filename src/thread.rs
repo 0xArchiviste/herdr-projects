@@ -758,28 +758,45 @@ pub fn agent_matches(thread: &Thread, agent: &Agent) -> bool {
 }
 
 /// A launch marked failed (its agent was not ready in time, often at a trust
-/// screen) whose own agent later came up ready in the recorded pane and
-/// never had its brief. Nothing else could deliver it: `restart` refuses a
-/// pane with a live agent and the ticker skips failed threads.
-pub fn late_launch(thread: &Thread, agents: &[Agent]) -> bool {
-    thread.status == Status::Failed
-        && thread.prompt_pending
-        && thread.brief_attempts == 0
-        && thread.kind != Kind::Adopted
-        && !thread.is_remote()
-        && !thread.pane_id.is_empty()
-        && agents
-            .iter()
-            .any(|a| agent_matches(thread, a) && crate::herdr::ready_state(&a.agent_status))
+/// screen) whose own agent later came up ready in the recorded pane, with its
+/// brief never sent by this binary: the agent found. Nothing else could
+/// deliver the brief: `restart` refuses a pane with a live agent and the
+/// ticker skips failed threads.
+pub fn late_launch<'a>(thread: &Thread, agents: &'a [Agent]) -> Option<&'a Agent> {
+    if thread.status != Status::Failed
+        || !thread.prompt_pending
+        || thread.brief_attempts != 0
+        || thread.kind == Kind::Adopted
+        || thread.is_remote()
+        || thread.pane_id.is_empty()
+    {
+        return None;
+    }
+    agents
+        .iter()
+        .find(|a| agent_matches(thread, a) && crate::herdr::ready_state(&a.agent_status))
 }
 
-/// Opens a `late_launch` thread again, so its brief is delivered as usual.
-pub fn reopen_late_launch(project: &Project, id: &str) -> Result<()> {
+/// True when a late-launched agent evidently got its brief some other way (a
+/// coordinator typed it by hand around the failed state): it wrote a report,
+/// or reported progress from its pane. Its brief is then not sent again.
+pub fn briefed_by_hand(root: &Path, socket: &str, thread: &Thread, agent: &Agent) -> bool {
+    !thread.report_hash.is_empty()
+        || local_report_hash(thread).is_some()
+        || crate::progress::self_report(root, socket, &agent.pane_id, &agent.terminal_id).is_some()
+}
+
+/// Opens a `late_launch` thread again, so its brief is delivered as usual, or,
+/// when it was `briefed_by_hand`, so its work is tracked without a brief.
+pub fn reopen_late_launch(project: &Project, id: &str, briefed: bool) -> Result<()> {
     update(project, id, |t| {
         if t.status == Status::Failed {
             t.status = Status::Open;
             t.launch_pending.clear();
             t.error.clear();
+            if briefed {
+                t.prompt_pending = false;
+            }
         }
     })?;
     Ok(())
