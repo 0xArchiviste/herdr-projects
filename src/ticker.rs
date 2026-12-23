@@ -1431,7 +1431,15 @@ fn tick_cheap(ctx: &Ctx, project: &Project, sessions: &mut Sessions) -> Result<O
         let before = state.clone();
         let now = jiff::Timestamp::now();
         let target = coordinator::nudge_target(&coordinators, now);
-        if let Err(error) = steps::nudge(project, &mut state, &settings, &herdr, target, now) {
+        // The prefix the coordinator was told in AGENTS.md, else this binary's.
+        let prefix = std::fs::read_to_string(project.dir().join("AGENTS.md"))
+            .ok()
+            .and_then(|text| crate::project::prefix_in_agents_md(&text))
+            .or_else(|| coordinator::current_prefix(&ctx.root).ok())
+            .unwrap_or_else(|| "herdr-projects".into());
+        if let Err(error) =
+            steps::nudge(project, &mut state, &settings, &herdr, target, &prefix, now)
+        {
             first_error = first_error.or(Some(error.context("nudge")));
         }
         if state != before {

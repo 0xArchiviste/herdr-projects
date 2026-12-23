@@ -1639,7 +1639,129 @@ fn nudges(world: &World) -> Vec<String> {
         .filter(|c| c.display().contains("agent prompt"))
         .filter_map(|c| c.args.last().cloned())
         .filter(|a| a.starts_with("[hp inbox]"))
+        .map(|a| a.split(" — next: ").next().unwrap_or_default().to_string())
         .collect()
+}
+
+/// The whole nudge prompts, with what they ask the coordinator to do.
+fn nudge_prompts(world: &World) -> Vec<String> {
+    world
+        .runner
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.display().contains("agent prompt"))
+        .filter_map(|c| c.args.last().cloned())
+        .filter(|a| a.starts_with("[hp inbox]"))
+        .collect()
+}
+
+/// Backdates the last inbox prompt, so the next tick may send a reminder.
+fn last_nudge_long_ago(project: &Project, secs: i64) {
+    let mut state = crate::steps::load_state(project);
+    assert!(!state.nudged_at.is_empty(), "no inbox prompt on record");
+    let then = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(secs);
+    state.nudged_at = then.to_string();
+    crate::steps::save_state(project, &state).unwrap();
+}
+
+/// The stuck steppe-dark coordinator (opencode on a weaker model, 22 Dec): it
+/// ran `context`, which marked its items seen, ended its turn without `inbox
+/// done`, and was never prompted again, so the items and the threads behind
+/// them sat for a day. Items left unhandled get a reminder that names the
+/// commands to run, then fewer and fewer, and none once they are handled.
+#[test]
+fn items_the_coordinator_saw_but_never_handled_get_a_backed_off_reminder() {
+    let (world, project, _) = finished_world("idle");
+    set_front_matter(&project, "nudge = true");
+    settle(&project);
+    let id = inbox::write(
+        &project,
+        "idle-reaper",
+        "t-0001",
+        "agent stopped",
+        "Thread t-0001 stopped its opencode agent after finishing its report.",
+        "",
+    )
+    .unwrap();
+    // The coordinator read the digest: the item is seen, so never "new".
+    inbox::mark_seen(&project, std::slice::from_ref(&id)).unwrap();
+    let ctx = world.ctx();
+    let mut memory = Memory::new(&ctx);
+    *world.screen.borrow_mut() = claude_screen(None);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    idle_for_a_minute(&project);
+    for _ in 0..3 {
+        ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    }
+    assert!(
+        nudges(&world).is_empty(),
+        "seen items are not nudged as new"
+    );
+
+    // Half an hour later it is still there: one reminder, once the box is quiet.
+    last_nudge_long_ago(&project, crate::steps::REMIND_SECS);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    box_empty_for_a_while(&project);
+    for _ in 0..3 {
+        ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    }
+    assert_eq!(
+        nudges(&world),
+        ["[hp inbox] still unhandled: t-0001 agent stopped"]
+    );
+    let prompt = &nudge_prompts(&world)[0];
+    let slug = &project.slug;
+    assert!(prompt.contains(&format!(" context {slug}`")), "{prompt}");
+    assert!(
+        prompt.contains(&format!(" inbox done {slug} <item-id>...`")),
+        "{prompt}"
+    );
+
+    // The next wait is twice as long: not after another half hour.
+    last_nudge_long_ago(&project, crate::steps::REMIND_SECS);
+    for _ in 0..3 {
+        ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    }
+    assert_eq!(nudges(&world).len(), 1);
+    last_nudge_long_ago(&project, 2 * crate::steps::REMIND_SECS);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    box_empty_for_a_while(&project);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    assert_eq!(nudges(&world).len(), 2);
+
+    // Handled: no more reminders, however long it has been.
+    inbox::done(&project, &[id], false).unwrap();
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    assert!(crate::steps::load_state(&project).nudged_at.is_empty());
+    for _ in 0..3 {
+        ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    }
+    assert_eq!(nudges(&world).len(), 2);
+}
+
+/// A fresh nudge also says what to do: a bare event line made weaker models
+/// end their turn after a progress report.
+#[test]
+fn a_nudge_names_the_context_and_inbox_done_commands() {
+    let (world, project, _) = finished_world("idle");
+    set_front_matter(&project, "nudge = true");
+    settle(&project);
+    inbox::write(&project, "pr", "t-0001", "PR merged", "merged", "").unwrap();
+    let ctx = world.ctx();
+    let mut memory = Memory::new(&ctx);
+    *world.screen.borrow_mut() = claude_screen(None);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    idle_for_a_minute(&project);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    box_empty_for_a_while(&project);
+    ticker::tick_project_with(&ctx, &project, &mut memory).unwrap();
+    let prompts = nudge_prompts(&world);
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let slug = &project.slug;
+    assert!(prompts[0].starts_with("[hp inbox] t-0001 PR merged — next: run `"));
+    assert!(prompts[0].contains(" --root "), "{}", prompts[0]);
+    assert!(prompts[0].ends_with(&format!(" inbox done {slug} <item-id>...`")));
 }
 
 /// Makes the fixture thread already Idle, so a test about something else does
