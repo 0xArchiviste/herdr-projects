@@ -786,6 +786,56 @@ pub fn briefed_by_hand(root: &Path, socket: &str, thread: &Thread, agent: &Agent
         || crate::progress::self_report(root, socket, &agent.pane_id, &agent.terminal_id).is_some()
 }
 
+/// True when an open thread's brief is still recorded as pending though its
+/// agent evidently got it some other way: this binary never typed it
+/// (`brief_attempts == 0`), yet the agent in its pane (`report`, matched by
+/// terminal) has reported progress since this launch. A coordinator or the
+/// user typed the brief by hand, or a launch line carried it. An agent that
+/// was never prompted does not report, and a report from an earlier launch in
+/// the same pane is older than `launched_at`, so a brief that is really still
+/// undelivered keeps its guard.
+pub fn briefed_since_launch(thread: &Thread, report: Option<&crate::progress::Record>) -> bool {
+    untried_launch(thread)
+        .is_some_and(|launched| report.is_some_and(|r| r.reported() && r.reported_at >= launched))
+}
+
+/// The record alone, for `briefed_since_launch`: an open local thread of this
+/// binary's whose pending brief no sender has tried; its launch, Unix seconds.
+pub fn untried_launch(thread: &Thread) -> Option<i64> {
+    if thread.status != Status::Open
+        || !thread.prompt_pending
+        || thread.brief_attempts != 0
+        || !thread.launch_pending.is_empty()
+        || thread.kind == Kind::Adopted
+        || thread.is_remote()
+    {
+        return None;
+    }
+    thread
+        .launched_at
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .map(|t| t.as_second())
+}
+
+/// Marks the brief delivered when the record still says what the caller
+/// judged by `briefed_since_launch`: no sender has typed it in between.
+pub fn clear_briefed(project: &Project, id: &str, launched_at: &str) -> Result<bool> {
+    let now = jiff::Timestamp::now();
+    let mut cleared = false;
+    update(project, id, |t| {
+        // A sender holding a fresh claim may be typing it right now.
+        let claimed = !t.brief_claimed.is_empty()
+            && seconds_since(&t.brief_claimed, now) < crate::brief::CLAIM_SECS;
+        if t.prompt_pending && t.brief_attempts == 0 && !claimed && t.launched_at == launched_at {
+            t.prompt_pending = false;
+            t.brief_stuck = false;
+            cleared = true;
+        }
+    })?;
+    Ok(cleared)
+}
+
 /// Opens a `late_launch` thread again, so its brief is delivered as usual, or,
 /// when it was `briefed_by_hand`, so its work is tracked without a brief.
 pub fn reopen_late_launch(project: &Project, id: &str, briefed: bool) -> Result<()> {

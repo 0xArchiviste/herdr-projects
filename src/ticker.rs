@@ -869,8 +869,14 @@ fn thread_pass(
             live.state_secs = live.state_secs.max(thread::BLOCKED_DEBOUNCE_SECS);
         }
 
+        // Briefed by someone else (typed by hand, a launch line): the agent
+        // reports progress since this launch though no try was made. Holding
+        // the brief would keep follow-ups out and the thread "needs you".
+        let briefed = thread::briefed_since_launch(t, live.self_report.as_ref())
+            && thread::clear_briefed(project, &t.id, &t.launched_at)?;
         let mut delivered = false;
         if t.prompt_pending
+            && !briefed
             && !t.brief_stuck
             && t.launch_pending.is_empty()
             && !hold_brief
@@ -902,7 +908,7 @@ fn thread_pass(
         };
         let report_hash = fresh_hash.unwrap_or_else(|| t.report_hash.clone());
         let after = thread::Thread {
-            prompt_pending: t.prompt_pending && !delivered,
+            prompt_pending: t.prompt_pending && !delivered && !briefed,
             report_hash,
             ..t.clone()
         };

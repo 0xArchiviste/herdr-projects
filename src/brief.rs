@@ -12,6 +12,8 @@
 //!   box with no line is typed again. Anything else waits. Text is never
 //!   typed on top of a copy.
 //! - `MAX_ATTEMPTS` tries, then one inbox item; `thread brief` still sends it.
+//! - An agent that reports progress since its launch before any try had its
+//!   brief by another route: it counts as delivered and nothing is typed.
 
 use anyhow::Result;
 
@@ -87,7 +89,20 @@ pub fn deliver(
     let Some(mut t) = claim(project, &record.id, now)? else {
         return Ok(Outcome::Taken);
     };
-    let outcome = step(project, herdr, &mut t, agent, sender, now, accept_agy_trust);
+    // Briefed some other way (by hand, a launch line): its agent reports
+    // progress since this launch though no try was made. Typing the line now
+    // would hand a working agent its brief a second time.
+    let report = crate::progress::self_report(
+        &project.root,
+        herdr.socket(),
+        &agent.pane_id,
+        &agent.terminal_id,
+    );
+    let outcome = if thread::briefed_since_launch(&t, report.as_ref()) {
+        Ok(Outcome::Delivered)
+    } else {
+        step(project, herdr, &mut t, agent, sender, now, accept_agy_trust)
+    };
     let delivered = matches!(outcome, Ok(Outcome::Delivered));
     thread::update(project, &t.id, |r| {
         r.brief_claimed.clear();
@@ -768,5 +783,140 @@ mod tests {
             "{err}"
         );
         assert_eq!(prompts(&world), 0);
+    }
+
+    /// The thread's agent ran `report` at `reported_at` (Unix seconds), as
+    /// `herdr-projects report` records it for pane `w2:p1`.
+    fn reported(project: &Project, reported_at: i64) {
+        let record = crate::progress::Record {
+            socket: project.coordinator().unwrap().socket,
+            pane_id: "w2:p1".into(),
+            agent: "opencode".into(),
+            activity: "Digging bonus and sessionKey".into(),
+            percent: Some(60),
+            reported_at,
+            ..Default::default()
+        };
+        crate::progress::save(&project.root, &record).unwrap();
+    }
+
+    fn launched(project: &Project) -> i64 {
+        record(project)
+            .launched_at
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_second()
+    }
+
+    /// spintowin t-0049: the coordinator typed the brief by hand before the
+    /// ticker's first try. The agent worked and reported for 14 minutes with
+    /// the brief still pending, so follow-ups were refused, the thread read
+    /// as needing the user, and when the agent paused at an empty box the
+    /// ticker typed the brief a second time.
+    #[test]
+    fn a_brief_typed_by_hand_counts_as_delivered_and_is_never_typed_again() {
+        let (world, project, _) = world("working");
+        let ctx = world.ctx();
+        reported(&project, launched(&project) + 60);
+        assert!(!pass(&ctx));
+        // It pauses at an empty box, settled: still nothing is typed.
+        set_state(&world, "idle");
+        *world.screen.borrow_mut() = claude_screen(None);
+        for _ in 0..3 {
+            pass(&ctx);
+            settled(&project);
+        }
+        assert_eq!(prompts(&world), 0);
+        let t = record(&project);
+        assert!(!t.prompt_pending && t.brief_claimed.is_empty());
+        assert_eq!(t.brief_attempts, 0);
+    }
+
+    /// The full tick clears it too, so the thread groups by its own work, not
+    /// as a launch stuck for the user.
+    #[test]
+    fn the_tick_clears_a_brief_its_working_agent_already_had() {
+        let (world, project, _) = world("working");
+        let ctx = world.ctx();
+        thread::update(&project, "t-0001", |t| {
+            t.last_state = "working".into();
+            t.last_state_change = "2026-01-01T00:00:00Z".into();
+        })
+        .unwrap();
+        reported(&project, launched(&project) + 60);
+        crate::ticker::tick_project(&ctx, &project).unwrap();
+        let t = record(&project);
+        assert!(!t.prompt_pending);
+        assert_eq!(t.last_group, Group::Working.token());
+        assert_eq!(prompts(&world), 0);
+    }
+
+    /// A report the pane holds from an earlier launch (a restart in the same
+    /// pane) is no sign of this brief: it is still sent once the box settles.
+    #[test]
+    fn a_report_from_before_this_launch_does_not_count() {
+        let (world, project, _) = world("idle");
+        let ctx = world.ctx();
+        reported(&project, launched(&project) - 60);
+        *world.screen.borrow_mut() = claude_screen(None);
+        pass(&ctx);
+        settled(&project);
+        assert!(!pass(&ctx));
+        assert_eq!(prompts(&world), 1);
+        assert!(!record(&project).prompt_pending);
+    }
+
+    /// The guard stands for a brief nobody sent: no report, no follow-up.
+    /// Once the agent reports, the follow-up goes through without waiting
+    /// for the ticker.
+    #[test]
+    fn a_follow_up_waits_only_for_a_brief_nobody_sent() {
+        let (world, project, _) = world("working");
+        let ctx = world.ctx();
+        let err = crate::threads::prompt(&ctx, "demo", "t-0001", "also check X")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("has not received its brief yet"), "{err}");
+        assert!(record(&project).prompt_pending);
+        assert_eq!(prompts(&world), 0);
+
+        reported(&project, launched(&project) + 60);
+        crate::threads::prompt(&ctx, "demo", "t-0001", "also check X").unwrap();
+        assert!(!record(&project).prompt_pending);
+        let calls = world.runner.calls.borrow();
+        let sent: Vec<_> = calls
+            .iter()
+            .filter(|c| c.display().contains("agent prompt"))
+            .map(prompt_text)
+            .collect();
+        assert_eq!(sent, ["also check X"]);
+    }
+
+    /// `thread brief` on such a thread says it had its brief and types nothing.
+    #[test]
+    fn thread_brief_types_nothing_for_an_agent_that_already_reported() {
+        let (world, project, _) = world("working");
+        let ctx = world.ctx();
+        reported(&project, launched(&project) + 60);
+        crate::threads::brief(&ctx, "demo", "t-0001").unwrap();
+        assert!(!record(&project).prompt_pending);
+        assert_eq!(prompts(&world), 0);
+    }
+
+    /// An adopted thread was working before it was adopted: its reports say
+    /// nothing about the brief adoption sends.
+    #[test]
+    fn an_adopted_thread_keeps_its_pending_brief() {
+        let (_world, project, _) = world("working");
+        let t = thread::update(&project, "t-0001", |t| t.kind = thread::Kind::Adopted).unwrap();
+        let report = crate::progress::Record {
+            reported_at: launched(&project) + 60,
+            ..Default::default()
+        };
+        assert!(!thread::briefed_since_launch(&t, Some(&report)));
+        let t = thread::update(&project, "t-0001", |t| t.kind = thread::Kind::Tab).unwrap();
+        assert!(thread::briefed_since_launch(&t, Some(&report)));
+        let t = thread::update(&project, "t-0001", |t| t.brief_attempts = 1).unwrap();
+        assert!(!thread::briefed_since_launch(&t, Some(&report)));
     }
 }
