@@ -826,7 +826,9 @@ pub fn prompt(ctx: &Ctx, slug: &str, id: &str, text: &str) -> Result<String> {
     if record.status == Status::Resolved {
         bail!("{id} is resolved");
     }
-    if record.prompt_pending {
+    // The ticker clears a brief taken some other way on its next pass; a
+    // follow-up sent before then need not wait for it.
+    if record.prompt_pending && !briefed_elsewhere(ctx, &project, &record)? {
         bail!(
             "{id} has not received its brief yet; the ticker sends it once the agent is ready, and `thread brief` sends it now"
         );
@@ -1067,6 +1069,33 @@ pub fn keys(ctx: &Ctx, slug: &str, id: &str, keys: &[String], text: Option<&str>
     Ok(())
 }
 
+/// `thread::briefed_since_launch`, judged from the session's lists now; when
+/// it holds, the record's brief is marked delivered. False when the session
+/// cannot be read: the guard then stands.
+fn briefed_elsewhere(ctx: &Ctx, project: &Project, record: &Thread) -> Result<bool> {
+    if thread::untried_launch(record).is_none() {
+        return Ok(false);
+    }
+    let Ok(view) = require_session(ctx, project) else {
+        return Ok(false);
+    };
+    let Ok((agents, panes)) = lists_for(&view, record) else {
+        return Ok(false);
+    };
+    let live = thread::live_with_report(
+        record,
+        &agents,
+        &panes,
+        jiff::Timestamp::now(),
+        &project.root,
+        view.herdr.socket(),
+    );
+    if !thread::briefed_since_launch(record, live.self_report.as_ref()) {
+        return Ok(false);
+    }
+    thread::clear_briefed(project, &record.id, &record.launched_at)
+}
+
 /// `thread brief`: delivers a thread's brief now instead of on the ticker's
 /// next check (it prompts an agent seconds after it is ready). The record
 /// is claimed under the project lock first, so the ticker does not send it too.
@@ -1099,6 +1128,12 @@ pub fn brief(ctx: &Ctx, slug: &str, id: &str) -> Result<()> {
         }
     }
     let record = thread::load(&project, id)?;
+    if briefed_elsewhere(ctx, &project, &record)? {
+        println!(
+            "{id}'s agent has reported progress since its launch, so it had its brief; send more with `thread prompt`"
+        );
+        return Ok(());
+    }
     if record.status != Status::Open {
         bail!(
             "{id} is {}; `thread restart` brings it back",
