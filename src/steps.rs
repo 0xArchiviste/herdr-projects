@@ -480,6 +480,7 @@ pub fn nudge(
     let seen = inbox::seen(project);
     let all = inbox::unhandled(project);
     if all.is_empty() {
+        state.nudged.clear();
         state.reminded_set.clear();
         state.reminders = 0;
         state.nudged_at.clear();
@@ -501,6 +502,10 @@ pub fn nudge(
         .filter(|i| !seen.contains(&i.id))
         .cloned()
         .collect();
+    if unseen.is_empty() {
+        // A note dropped again under a name nudged before is news.
+        state.nudged.clear();
+    }
     let hash = hash_ids(&unseen.iter().map(|i| i.id.clone()).collect());
     let fresh = !unseen.is_empty() && hash != state.nudged;
     let remind =

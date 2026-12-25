@@ -816,6 +816,14 @@ pub fn digest(ctx: &Ctx, project: &Project, prefix: &str) -> Result<(String, Vec
         items.len()
     );
     for item in &items {
+        if !item.path.is_empty() {
+            let _ = writeln!(
+                out,
+                "- {} [{}] {} (file: {})",
+                item.id, item.kind, item.summary, item.path
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "- {} [{}] {}: {}",
